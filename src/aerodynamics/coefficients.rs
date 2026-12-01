@@ -7,6 +7,9 @@ use crate::components::{AeroZone, ControlInputs, ControlSurfaceRole};
 /// zone reference values ([`zone_force_world`](super::world_forces::zone_force_world)).
 /// CL and CY are in the stability frame of the zone, and CD is along the zone
 /// velocity. The moments are about the zone origin, in the zone frame.
+///
+/// For the coefficients of the whole aircraft, see
+/// [`AircraftCoefficients`](crate::wind_tunnel::AircraftCoefficients).
 pub(crate) struct ZoneCoefficients {
     /// Lift coefficient, positive up.
     pub cl: f32,

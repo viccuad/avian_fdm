@@ -138,6 +138,10 @@
 //! and control-surface authority. It does not need a full computational fluid
 //! dynamics (CFD) solver.
 //!
+//! The stability derivatives of the whole aircraft (for example CM_alpha or
+//! Cn_beta) come from the zones. To measure them, use the headless wind tunnel
+//! in [`wind_tunnel`].
+//!
 //! ---
 //!
 //! ## Terms and Symbols
@@ -1077,6 +1081,7 @@ pub(crate) mod math;
 pub(crate) mod planet;
 pub mod plugin;
 pub(crate) mod propulsion;
+pub mod wind_tunnel;
 
 #[cfg(feature = "debug-plugin")]
 pub mod debug_render;

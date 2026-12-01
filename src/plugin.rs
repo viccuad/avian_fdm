@@ -39,6 +39,7 @@ use crate::atmosphere::update_atmosphere;
 use crate::kinematics::update_flight_state;
 use crate::planet::update_planet_gravity;
 use crate::propulsion::compute_engine_zone_forces;
+use crate::wind_tunnel::hold_flow;
 
 /// Named system sets for the FDM pipeline. Use them to add custom systems.
 ///
@@ -181,6 +182,12 @@ fn register_fdm_systems(app: &mut App) {
         (compute_engine_zone_forces, compute_aero_forces)
             .chain()
             .in_set(AircraftFdmSystems::Forces),
+    );
+    app.add_systems(
+        PhysicsSchedule,
+        hold_flow
+            .in_set(PhysicsStepSystems::BroadPhase)
+            .before(AircraftFdmSystems::Gravity),
     );
 }
 
