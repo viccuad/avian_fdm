@@ -18,6 +18,7 @@
 use avian3d::prelude::*;
 use avian_fdm::components::*;
 use avian_fdm::plugin::AircraftFdmPlugin;
+use avian_fdm::wind_tunnel::{self, FlowCondition};
 use bevy::prelude::*;
 
 use bevy::time::TimeUpdateStrategy;
@@ -349,24 +350,34 @@ fn plank_transform(altitude: f32, speed: f32) -> Transform {
 }
 
 // ---------------------------------------------------------------------------
-// Query helpers
+// Wind tunnel
 // ---------------------------------------------------------------------------
 
-fn read_force(app: &mut App) -> Vec3 {
+/// Airspeed of the wind-tunnel measurements (m/s).
+const TUNNEL_SPEED: f32 = 50.0;
+
+/// A level Plank at 500 m in an app with `Gravity::ZERO`, ready for
+/// `wind_tunnel::measure`. Returns the app and the aircraft root.
+fn plank_tunnel() -> (App, Entity) {
+    fn spawn(mut commands: Commands) {
+        spawn_plank(&mut commands, plank_transform(500.0, TUNNEL_SPEED));
+    }
+    let mut app = run_plank_app(2, spawn);
     let world = app.world_mut();
-    let mut q = world.query::<&ConstantForce>();
-    q.iter(world).next().expect("no ConstantForce").0
+    let root = world
+        .query_filtered::<Entity, With<AircraftGeometry>>()
+        .iter(world)
+        .next()
+        .expect("no aircraft found");
+    (app, root)
 }
 
-fn read_torque(app: &mut App) -> Vec3 {
-    let world = app.world_mut();
-    let mut q = world.query::<&ConstantTorque>();
-    q.iter(world).next().expect("no ConstantTorque").0
-}
-
-/// ISA density at altitude (m).
-fn isa_density(alt_m: f32) -> f32 {
-    1.225 * (1.0 - 0.0065 * alt_m / 288.15).powf(4.2561)
+/// Level flow at `TUNNEL_SPEED`.
+fn level_flow() -> FlowCondition {
+    FlowCondition {
+        airspeed_m_s: TUNNEL_SPEED,
+        ..Default::default()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -408,65 +419,30 @@ fn plank_inertia() {
 
 /// Verify emergent CL_alpha matches the analytical value.
 ///
-/// Method: spawn at two different alphas, measure the Z-force difference.
-/// CL_alpha = delta_Fz / (q * S * delta_alpha).
+/// Method: measure CL in the wind tunnel at alpha = 0 and 2 deg.
 #[test]
 fn plank_cl_alpha() {
-    // We test by reading the ConstantForce after one physics step at two
-    // different angles of attack. At alpha=0 the symmetric airfoil produces
-    // zero lift, at alpha=2deg it produces CL_alpha * alpha.
-    let alpha_deg: f32 = 2.0;
-    let alpha_rad: f32 = alpha_deg.to_radians();
-    let v: f32 = 50.0;
-
-    fn spawn_alpha0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_alpha2(mut commands: Commands) {
-        let root = spawn_plank(
-            &mut commands,
-            Transform::from_xyz(0.0, 500.0, 0.0).with_rotation(
-                // Pitch up by 2 deg in body frame.
-                // Body pitch = rotation around world Z (since body Y-starboard
-                // maps to world Z after the PI/2 rotation_x).
-                Quat::from_rotation_z(2.0_f32.to_radians())
-                    * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            ),
-        );
-        // Velocity still along world +X (unchanged freestream).
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_alpha0);
-    let mut app2 = run_plank_app(2, spawn_alpha2);
-
-    let force0 = read_force(&mut app0);
-    let force2 = read_force(&mut app2);
-
-    // Lift is world +Y (upward). At alpha=0 symmetric airfoil gives ~0 lift.
-    let lift0 = force0.y;
-    let lift2 = force2.y;
-    let delta_lift = lift2 - lift0;
-
-    let rho = isa_density(500.0);
-    let q = 0.5 * rho * v * v;
-
-    // CL_alpha_emergent = delta_lift / (q * S * delta_alpha)
-    let cl_alpha_emergent = delta_lift / (q * WING_AREA * alpha_rad);
+    let (mut app, root) = plank_tunnel();
+    let a0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let a2 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            alpha_rad: 2.0_f32.to_radians(),
+            ..level_flow()
+        },
+    );
+    let cl_alpha_emergent = (a2.cl - a0.cl) / (a2.alpha_rad - a0.alpha_rad);
 
     let error = (cl_alpha_emergent - TARGET_CL_ALPHA).abs() / TARGET_CL_ALPHA;
     eprintln!(
         "Plank CL_alpha: emergent = {cl_alpha_emergent:.3}, target = {TARGET_CL_ALPHA:.3}, error = {:.1}%",
         error * 100.0
     );
-    eprintln!("  lift0 = {lift0:.1} N, lift2 = {lift2:.1} N, delta = {delta_lift:.1} N");
-    eprintln!("  q = {q:.1} Pa, alpha = {alpha_deg} deg");
+    eprintln!(
+        "  CL0 = {:.4}, CL2 = {:.4}, qbar = {:.1} Pa",
+        a0.cl, a2.cl, a0.dynamic_pressure_pa
+    );
 
     assert!(
         error < 0.10,
@@ -477,56 +453,27 @@ fn plank_cl_alpha() {
 
 /// Verify emergent Cm_alpha matches the analytical value.
 ///
-/// Method: spawn at alpha=0 and alpha=2deg, read pitch torque difference.
-/// Cm_alpha = delta_M / (q * S * c * delta_alpha).
+/// Method: measure CM in the wind tunnel at alpha = 0 and 2 deg.
 #[test]
 fn plank_cm_alpha() {
-    let alpha_deg: f32 = 2.0;
-    let alpha_rad: f32 = alpha_deg.to_radians();
-    let v: f32 = 50.0;
-
-    fn spawn_alpha0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_alpha2(mut commands: Commands) {
-        let root = spawn_plank(
-            &mut commands,
-            Transform::from_xyz(0.0, 500.0, 0.0).with_rotation(
-                Quat::from_rotation_z(2.0_f32.to_radians())
-                    * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            ),
-        );
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_alpha0);
-    let mut app2 = run_plank_app(2, spawn_alpha2);
-
-    // Pitch torque is around body Y (starboard) = world Z after rotation_x(PI/2).
-    let torque0 = read_torque(&mut app0);
-    let torque2 = read_torque(&mut app2);
-
-    let pitch0 = torque0.z;
-    let pitch2 = torque2.z;
-    let delta_pitch = pitch2 - pitch0;
-
-    let rho = isa_density(500.0);
-    let q = 0.5 * rho * v * v;
-
-    let cm_alpha_emergent = delta_pitch / (q * WING_AREA * WING_CHORD * alpha_rad);
+    let (mut app, root) = plank_tunnel();
+    let a0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let a2 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            alpha_rad: 2.0_f32.to_radians(),
+            ..level_flow()
+        },
+    );
+    let cm_alpha_emergent = (a2.cm - a0.cm) / (a2.alpha_rad - a0.alpha_rad);
 
     let error = (cm_alpha_emergent - TARGET_CM_ALPHA).abs() / TARGET_CM_ALPHA.abs();
     eprintln!(
         "Plank Cm_alpha: emergent = {cm_alpha_emergent:.3}, target = {TARGET_CM_ALPHA:.3}, error = {:.1}%",
         error * 100.0
     );
-    eprintln!("  pitch0 = {pitch0:.1} Nm, pitch2 = {pitch2:.1} Nm, delta = {delta_pitch:.1} Nm");
+    eprintln!("  CM0 = {:.4}, CM2 = {:.4}", a0.cm, a2.cm);
 
     assert!(
         error < 0.10,
@@ -537,42 +484,23 @@ fn plank_cm_alpha() {
 
 /// Verify emergent Cm_q (pitch damping) matches the analytical value.
 ///
-/// Method: spawn with zero and nonzero pitch rate, measure delta pitch torque.
-/// Cm_q = delta_M / (q_bar * S * c * (q_rate * c / (2V))).
+/// Method: measure CM in the wind tunnel at zero and nonzero pitch rate.
+/// Cm_q = delta CM / (q * c / (2V)).
 #[test]
 fn plank_cm_q() {
-    let v: f32 = 50.0;
     let q_rate: f32 = 5.0_f32.to_radians(); // 5 deg/s pitch rate
-
-    fn spawn_q0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_q5(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands.entity(root).insert((
-            LinearVelocity(Vec3::new(50.0, 0.0, 0.0)),
-            // Body pitch rate q -> world Z angular velocity
-            AngularVelocity(Vec3::new(0.0, 0.0, 5.0_f32.to_radians())),
-        ));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_q0);
-    let mut app5 = run_plank_app(2, spawn_q5);
-
-    let torque0 = read_torque(&mut app0);
-    let torque5 = read_torque(&mut app5);
-
-    let delta_pitch = torque5.z - torque0.z;
-
-    let rho = isa_density(500.0);
-    let q_bar = 0.5 * rho * v * v;
-    let q_hat = q_rate * WING_CHORD / (2.0 * v); // non-dimensional pitch rate
-
-    let cm_q_emergent = delta_pitch / (q_bar * WING_AREA * WING_CHORD * q_hat);
+    let (mut app, root) = plank_tunnel();
+    let q0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let q5 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            body_rates_rad_s: Vec3::new(0.0, q_rate, 0.0),
+            ..level_flow()
+        },
+    );
+    let q_hat = q_rate * WING_CHORD / (2.0 * TUNNEL_SPEED); // non-dimensional pitch rate
+    let cm_q_emergent = (q5.cm - q0.cm) / q_hat;
 
     let error = (cm_q_emergent - TARGET_CM_Q).abs() / TARGET_CM_Q.abs();
     eprintln!(
@@ -589,43 +517,23 @@ fn plank_cm_q() {
 
 /// Verify emergent Cl_p (roll damping) matches the analytical value.
 ///
-/// Method: spawn with zero and nonzero roll rate, measure delta roll torque.
-/// Cl_p = delta_L / (q_bar * S * b * (p * b / (2V))).
+/// Method: measure the rolling moment in the wind tunnel at zero and nonzero
+/// roll rate. Cl_p = delta Croll / (p * b / (2V)).
 #[test]
 fn plank_cl_p() {
-    let v: f32 = 50.0;
     let p_rate: f32 = 10.0_f32.to_radians(); // 10 deg/s roll rate
-
-    fn spawn_p0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_p10(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands.entity(root).insert((
-            LinearVelocity(Vec3::new(50.0, 0.0, 0.0)),
-            // Body roll rate p -> world X angular velocity
-            AngularVelocity(Vec3::new(10.0_f32.to_radians(), 0.0, 0.0)),
-        ));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_p0);
-    let mut app10 = run_plank_app(2, spawn_p10);
-
-    let torque0 = read_torque(&mut app0);
-    let torque10 = read_torque(&mut app10);
-
-    // Roll torque is around body X (forward) = world X after rotation_x(PI/2).
-    let delta_roll = torque10.x - torque0.x;
-
-    let rho = isa_density(500.0);
-    let q_bar = 0.5 * rho * v * v;
-    let p_hat = p_rate * WING_SPAN / (2.0 * v); // non-dimensional roll rate
-
-    let cl_p_emergent = delta_roll / (q_bar * WING_AREA * WING_SPAN * p_hat);
+    let (mut app, root) = plank_tunnel();
+    let p0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let p10 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            body_rates_rad_s: Vec3::new(p_rate, 0.0, 0.0),
+            ..level_flow()
+        },
+    );
+    let p_hat = p_rate * WING_SPAN / (2.0 * TUNNEL_SPEED); // non-dimensional roll rate
+    let cl_p_emergent = (p10.croll - p0.croll) / p_hat;
 
     let error = (cl_p_emergent - TARGET_CL_P).abs() / TARGET_CL_P.abs();
     eprintln!(
@@ -642,55 +550,20 @@ fn plank_cl_p() {
 
 /// Verify emergent Cn_beta (weathercock stability) matches the analytical value.
 ///
-/// Method: spawn at zero and nonzero sideslip, read yaw torque difference.
-/// Cn_beta = delta_N / (q_bar * S * b * delta_beta).
+/// Method: measure the yawing moment in the wind tunnel at beta = 0 and 3 deg.
 #[test]
 fn plank_cn_beta() {
-    let beta_deg: f32 = 3.0;
-    let beta_rad = beta_deg.to_radians();
-    let v: f32 = 50.0;
-
-    fn spawn_beta0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_beta3(mut commands: Commands) {
-        let root = spawn_plank(
-            &mut commands,
-            Transform::from_xyz(0.0, 500.0, 0.0).with_rotation(
-                // Yaw 3 deg: rotate around world Y (body Z-down maps to world -Y,
-                // body yaw = rotation around body Z).
-                // After rotation_x(PI/2): body Z -> world -Y.
-                // A yaw angle means the nose points slightly off the velocity vector.
-                // In world frame, rotate around Y axis.
-                Quat::from_rotation_y(3.0_f32.to_radians())
-                    * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            ),
-        );
-        // Velocity still along world +X (unchanged freestream).
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_beta0);
-    let mut app3 = run_plank_app(2, spawn_beta3);
-
-    let torque0 = read_torque(&mut app0);
-    let torque3 = read_torque(&mut app3);
-
-    // Yaw torque is around body Z (down) = world -Y after rotation_x(PI/2).
-    let yaw0 = -torque0.y;
-    let yaw3 = -torque3.y;
-    let delta_yaw = yaw3 - yaw0;
-
-    let rho = isa_density(500.0);
-    let q_bar = 0.5 * rho * v * v;
-
-    let cn_beta_emergent = delta_yaw / (q_bar * WING_AREA * WING_SPAN * beta_rad);
+    let (mut app, root) = plank_tunnel();
+    let b0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let b3 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            beta_rad: 3.0_f32.to_radians(),
+            ..level_flow()
+        },
+    );
+    let cn_beta_emergent = (b3.cn - b0.cn) / (b3.beta_rad - b0.beta_rad);
 
     let error = (cn_beta_emergent - TARGET_CN_BETA).abs() / TARGET_CN_BETA.abs();
     eprintln!(
@@ -707,43 +580,23 @@ fn plank_cn_beta() {
 
 /// Verify emergent Cn_r (yaw damping) matches the analytical value.
 ///
-/// Method: spawn with zero and nonzero yaw rate, measure delta yaw torque.
-/// Cn_r = delta_N / (q_bar * S * b * (r * b / (2V))).
+/// Method: measure the yawing moment in the wind tunnel at zero and nonzero
+/// yaw rate. Cn_r = delta Cn / (r * b / (2V)).
 #[test]
 fn plank_cn_r() {
-    let v: f32 = 50.0;
     let r_rate: f32 = 5.0_f32.to_radians(); // 5 deg/s yaw rate
-
-    fn spawn_r0(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands
-            .entity(root)
-            .insert(LinearVelocity(Vec3::new(50.0, 0.0, 0.0)));
-    }
-
-    fn spawn_r5(mut commands: Commands) {
-        let root = spawn_plank(&mut commands, plank_transform(500.0, 50.0));
-        commands.entity(root).insert((
-            LinearVelocity(Vec3::new(50.0, 0.0, 0.0)),
-            // Body yaw rate r (around body Z-down) -> world -Y angular velocity
-            AngularVelocity(Vec3::new(0.0, -(5.0_f32.to_radians()), 0.0)),
-        ));
-    }
-
-    let mut app0 = run_plank_app(2, spawn_r0);
-    let mut app5 = run_plank_app(2, spawn_r5);
-
-    let torque0 = read_torque(&mut app0);
-    let torque5 = read_torque(&mut app5);
-
-    // Yaw torque around body Z (down) = world -Y.
-    let delta_yaw = -(torque5.y - torque0.y);
-
-    let rho = isa_density(500.0);
-    let q_bar = 0.5 * rho * v * v;
-    let r_hat = r_rate * WING_SPAN / (2.0 * v); // non-dimensional yaw rate
-
-    let cn_r_emergent = delta_yaw / (q_bar * WING_AREA * WING_SPAN * r_hat);
+    let (mut app, root) = plank_tunnel();
+    let r0 = wind_tunnel::measure(&mut app, root, &level_flow());
+    let r5 = wind_tunnel::measure(
+        &mut app,
+        root,
+        &FlowCondition {
+            body_rates_rad_s: Vec3::new(0.0, 0.0, r_rate),
+            ..level_flow()
+        },
+    );
+    let r_hat = r_rate * WING_SPAN / (2.0 * TUNNEL_SPEED); // non-dimensional yaw rate
+    let cn_r_emergent = (r5.cn - r0.cn) / r_hat;
 
     let error = (cn_r_emergent - TARGET_CN_R).abs() / TARGET_CN_R.abs();
     eprintln!(
