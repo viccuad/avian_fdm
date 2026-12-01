@@ -40,17 +40,6 @@ If there are *multiple* breaking changes layered on top of each other, you shoul
 While some brave users live on AvianFDM's `main` branch, we can trust them to use the draft migration guides and read the PRs in question if needed.
 As a result, each draft migration should be given a clear name. These titles should reflect the name of the old feature that was broken or changed.
 
-Right below the title, you should also include the PR number(s) associated with the change.
-An example might look like this:
-
-```md
-## Sleeping and Simulation Islands
-
-PRs: [#809](https://github.com/avianphysics/avian/pull/809)
-
-Content goes here
-```
-
 ## Note on the `#[deprecated]` attribute
 
 Rust provides a very helpful [`#[deprecated]` attribute](https://doc.rust-lang.org/reference/attributes/diagnostics.html#the-deprecated-attribute),
