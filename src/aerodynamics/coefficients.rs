@@ -2,21 +2,23 @@
 
 use crate::components::{AeroZone, ControlInputs, ControlSurfaceRole};
 
-/// Six non-dimensional aerodynamic coefficients with all scaling applied. To
-/// get the forces, multiply them by the dynamic pressure and the reference
-/// area.
+/// Six non-dimensional aerodynamic coefficients of one zone, with all scaling
+/// applied. To get the forces, multiply them by the dynamic pressure and the
+/// zone reference values ([`zone_force_world`](super::world_forces::zone_force_world)).
+/// CL and CY are in the stability frame of the zone, and CD is along the zone
+/// velocity. The moments are about the zone origin, in the zone frame.
 pub(crate) struct ZoneCoefficients {
-    /// Lift coefficient (positive = up in the stability frame).
+    /// Lift coefficient, positive up.
     pub cl: f32,
-    /// Drag coefficient (positive = opposite to the motion).
+    /// Drag coefficient, positive against the motion.
     pub cd: f32,
-    /// Side-force coefficient (positive = starboard).
+    /// Side-force coefficient, positive to the right.
     pub cy: f32,
-    /// Pitching-moment coefficient (positive = nose up).
-    pub cm: f32,
-    /// Rolling-moment coefficient (positive = starboard wing down).
+    /// Rolling-moment coefficient, positive right wing down.
     pub croll: f32,
-    /// Yawing-moment coefficient (positive = nose right).
+    /// Pitching-moment coefficient, positive nose up.
+    pub cm: f32,
+    /// Yawing-moment coefficient, positive nose right.
     pub cn: f32,
 }
 
