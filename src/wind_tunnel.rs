@@ -105,13 +105,12 @@ pub struct AircraftCoefficients {
 /// Holds `aircraft` in `flow` and measures its coefficients.
 ///
 /// The function inserts the control inputs and holds the flow for a few
-/// frames: before each physics step, `hold_flow` sets the linear and angular
-/// velocity from the commanded flow. Thus, each physics step starts from the
-/// commanded flow, also the second step of a frame with two fixed steps. The
-/// coefficients use the angles and the `qbar` that the FDM measured
-/// in the last step. The aircraft keeps its attitude, except for the small
-/// rotation of each step. After the measurement, the aircraft flies free
-/// again.
+/// frames: before each physics step, `hold_flow` sets the attitude, the linear
+/// velocity, and the angular velocity from the commanded flow. Thus, each
+/// physics step starts from the commanded flow, also the second step of a
+/// frame with two fixed steps. The coefficients use the angles and the `qbar`
+/// that the FDM measured in the last step, and the attitude that the FDM used.
+/// After the measurement, the aircraft flies free again.
 ///
 /// # Panics
 ///
@@ -122,8 +121,11 @@ pub fn measure(app: &mut App, aircraft: Entity, flow: &FlowCondition) -> Aircraf
         flow.airspeed_m_s > 0.0,
         "the airspeed must be greater than zero"
     );
-    app.world_mut().entity_mut(aircraft).insert((
+    let world = app.world_mut();
+    let rotation = world.get::<Rotation>(aircraft).expect("Rotation").0;
+    world.entity_mut(aircraft).insert((
         HeldFlow {
+            rotation,
             velocity_body: wind_axis(flow.alpha_rad, flow.beta_rad) * flow.airspeed_m_s,
             rates_body: flow.body_rates_rad_s,
         },
@@ -134,8 +136,9 @@ pub fn measure(app: &mut App, aircraft: Entity, flow: &FlowCondition) -> Aircraf
     }
     app.world_mut().entity_mut(aircraft).remove::<HeldFlow>();
 
+    // The physics step after the FDM turns the aircraft. The force and the
+    // torque are in world axes with the held attitude.
     let world = app.world();
-    let rotation = world.get::<Rotation>(aircraft).expect("Rotation").0;
     let state = world.get::<FlightState>(aircraft).expect("FlightState");
     let geometry = world
         .get::<AircraftGeometry>(aircraft)
@@ -178,29 +181,33 @@ fn wind_axis(alpha: f32, beta: f32) -> Vec3 {
     )
 }
 
-/// The flow that [`measure`] holds on an aircraft, in the body frame.
+/// The flow that [`measure`] holds on an aircraft.
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct HeldFlow {
-    /// Velocity of the aircraft through the air (m/s).
+    /// Attitude of the aircraft (body to world).
+    rotation: Quat,
+    /// Velocity of the aircraft through the air, in the body frame (m/s).
     velocity_body: Vec3,
     /// Body rates p, q, r (rad/s).
     rates_body: Vec3,
 }
 
-/// Sets the velocities of each aircraft with [`HeldFlow`] from the held flow,
-/// before the FDM systems of each physics step. `AircraftFdmPlugin` adds it
-/// in `PhysicsStepSystems::BroadPhase`, before `AircraftFdmSystems::Gravity`.
+/// Sets the attitude and the velocities of each aircraft with [`HeldFlow`]
+/// from the held flow, before the FDM systems of each physics step.
+/// `AircraftFdmPlugin` adds it in `PhysicsStepSystems::BroadPhase`, before
+/// `AircraftFdmSystems::Gravity`.
 pub(crate) fn hold_flow(
     mut aircraft: Query<(
         &HeldFlow,
-        &Rotation,
+        &mut Rotation,
         &mut LinearVelocity,
         &mut AngularVelocity,
     )>,
 ) {
-    for (flow, rotation, mut velocity, mut angular_velocity) in &mut aircraft {
-        velocity.0 = rotation.0 * flow.velocity_body;
-        angular_velocity.0 = rotation.0 * flow.rates_body;
+    for (flow, mut rotation, mut velocity, mut angular_velocity) in &mut aircraft {
+        rotation.0 = flow.rotation;
+        velocity.0 = flow.rotation * flow.velocity_body;
+        angular_velocity.0 = flow.rotation * flow.rates_body;
     }
 }
 
