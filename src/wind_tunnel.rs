@@ -1,40 +1,77 @@
 //! Headless wind tunnel: measure the aerodynamic coefficients of a whole
 //! aircraft.
 //!
+//! The stability derivatives of a zone model are not inputs. They come from
+//! the zone tables, areas, and positions, and from the center of mass. To
+//! compare a model with reference data (Datcom, wind-tunnel or flight-test
+//! data, or a JSBSim model), measure them. This module does this without a
+//! renderer, for example in a test.
+//!
 //! [`measure`] holds an aircraft in a commanded flow (airspeed, angle of
 //! attack, sideslip, body rates, and control inputs). It runs the app for a few
 //! frames and reads the FDM force and torque on the root. Then it divides them
 //! by `qbar` (the dynamic pressure, `0.5 * rho * V^2`) and the reference
-//! geometry of the aircraft ([`AircraftGeometry`]). The symbols are in the
+//! geometry of the aircraft ([`AircraftGeometry`]). The result is an
+//! [`AircraftCoefficients`] about the center of mass. The symbols are in the
 //! crate section "Terms and Symbols".
 //!
-//! Use it to calibrate zone coefficients and to check stability derivatives.
-//! A derivative is the difference of two measurements, divided by the
-//! difference of the conditions:
+//! `measure` holds the flow and the attitude in each physics step, also in a
+//! frame with two fixed steps. Thus, do not read `ConstantForce` and
+//! `ConstantTorque` by hand.
 //!
-//! ```rust,ignore
+//! ## Example
+//!
+//! A derivative is the difference of two measurements, divided by the
+//! difference of the flow:
+//!
+//! ```rust,no_run
+//! # use avian_fdm::prelude::*;
+//! # use bevy::prelude::*;
 //! use avian_fdm::wind_tunnel::{self, FlowCondition};
 //!
-//! let flow = FlowCondition { airspeed_m_s: 27.0, ..Default::default() };
-//! let a = wind_tunnel::measure(&mut app, aircraft, &flow);
-//! let b = wind_tunnel::measure(&mut app, aircraft, &FlowCondition { alpha_rad: 0.02, ..flow });
-//! let cm_alpha = (b.cm - a.cm) / (b.alpha_rad - a.alpha_rad);
+//! /// CM_alpha (per radian) of `aircraft` at 30 m/s.
+//! fn cm_alpha(app: &mut App, aircraft: Entity) -> f32 {
+//!     let flow = FlowCondition { airspeed_m_s: 30.0, ..Default::default() };
+//!     let a = wind_tunnel::measure(app, aircraft, &flow);
+//!     let b = wind_tunnel::measure(app, aircraft, &FlowCondition { alpha_rad: 0.03, ..flow });
+//!     (b.cm - a.cm) / (b.alpha_rad - a.alpha_rad)
+//! }
 //! ```
+//!
+//! For a rate derivative, divide by the non-dimensional rate, for example
+//! `q * c_bar / (2 * V)` for CM_q.
 //!
 //! ## Requirements
 //!
-//! - The app has `PhysicsPlugins` and `AircraftFdmPlugin`, and a manual time
-//!   step (`TimeUpdateStrategy::ManualDuration`), so that the frames run the
-//!   physics. `AircraftFdmPlugin` adds the system that holds the flow before
-//!   each physics step.
-//! - The app has `Gravity::ZERO`. Gravity is in the root force, and it moves
-//!   the aircraft between the frames.
-//! - The aircraft root has `AircraftGeometry`, `FlightState`, `ControlInputs`,
-//!   `Rotation`, `ConstantForce`, and `ConstantTorque` (from
-//!   `AircraftCoreBundle` and `AircraftFdmPlugin`).
+//! 1. The app has `PhysicsPlugins` and `AircraftFdmPlugin`. `AircraftFdmPlugin`
+//!    adds the system that holds the flow before each physics step.
+//! 2. The app has a manual time step (`TimeUpdateStrategy::ManualDuration`).
+//!    Without it, the frames of a test do not advance the physics.
+//! 3. The app has `Gravity::ZERO` (the plane is "held"). Gravity is part of the
+//!    root force.
+//! 4. The aircraft root has `AircraftGeometry`, `FlightState`, `ControlInputs`,
+//!    `Rotation`, `ConstantForce`, and `ConstantTorque`. `AircraftCoreBundle`
+//!    and `AircraftFdmPlugin` add them.
+//! 5. For aerodynamic coefficients, the throttle in [`FlowCondition::controls`]
+//!    is zero (the [`ControlInputs`] default). The engine force is part of the
+//!    root force.
 //!
-//! The engine force is in the root force. For aerodynamic coefficients, use a
-//! throttle of zero (the [`ControlInputs`] default).
+//! ## Calibration
+//!
+//! The force of a zone is linear in each of its coefficients. Thus, to find the
+//! coefficient that gives a target derivative, measure once with the
+//! coefficient at zero and once at one, and scale. For a worked example, see
+//! `tests/datcom_calibration.rs` in `avian_fdm_j3cub_jsbsim`. It calibrates the
+//! tail and the controls of the J-3 Cub against the Datcom tables of JSBSim.
+//!
+//! ## Compare like with like
+//!
+//! - Use the same center of mass as the reference data. The moments are about
+//!   the center of mass.
+//! - Use the same reference area, span, and chord as the reference data, or
+//!   convert the coefficients.
+//! - If the two lift curves have an offset, compare at the same CL, not at the
+//!   same angle of attack. The performance depends on CL.
 
 use avian3d::prelude::{AngularVelocity, ConstantForce, ConstantTorque, LinearVelocity, Rotation};
 

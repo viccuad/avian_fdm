@@ -34,10 +34,11 @@
 //! 11. [Zone Decomposition and Damage](#zone-decomposition-and-damage)
 //!     - [Collider strategy](#collider-strategy)
 //! 12. [Reading Simulation Output](#reading-simulation-output)
-//! 13. [Data Flow](#data-flow)
-//! 14. [Numeric Precision](#numeric-precision)
-//! 15. [Feature Flags](#feature-flags)
-//! 16. [Further Reading](#further-reading)
+//! 13. [Validating an Aircraft Model](#validating-an-aircraft-model)
+//! 14. [Data Flow](#data-flow)
+//! 15. [Numeric Precision](#numeric-precision)
+//! 16. [Feature Flags](#feature-flags)
+//! 17. [Further Reading](#further-reading)
 //!
 //! ---
 //!
@@ -140,7 +141,7 @@
 //!
 //! The stability derivatives of the whole aircraft (for example CM_alpha or
 //! Cn_beta) come from the zones. To measure them, use the headless wind tunnel
-//! in [`wind_tunnel`].
+//! in [`wind_tunnel`]. Refer to [Validating an Aircraft Model](#validating-an-aircraft-model).
 //!
 //! ---
 //!
@@ -786,6 +787,16 @@
 //! - Divergence: `alpha_rad` increases without limit. If this occurs, examine
 //!   the sign convention of the elevator CL. Also examine the moment arm of
 //!   the horizontal stabilizer.
+//!
+//! ---
+//!
+//! ## Validating an Aircraft Model
+//!
+//! The stability derivatives of a zone model are not inputs. They come from
+//! the zones and the center of mass. To compare your model with reference data
+//! (Datcom, wind-tunnel or flight-test data, or a JSBSim model), measure them
+//! with the headless wind tunnel in [`wind_tunnel`]. See its documentation
+//! for more information.
 //!
 //! ---
 //!
