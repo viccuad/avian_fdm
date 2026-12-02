@@ -146,7 +146,10 @@ pub fn aileron_aero(role: ControlSurfaceRole, area_m2: f32, chord_m: f32) -> Aer
 pub fn hstab_aero(area_m2: f32, chord_m: f32) -> AeroZone {
     AeroZone {
         cl: AeroCoeff::Placeholder,
-        cd: AeroCoeff::Placeholder,
+        cd: AeroCoeff::Scalar(sourced!(
+            0.01,
+            "Estimate: symmetric airfoil profile drag at low alpha"
+        )),
         area_m2,
         chord_m,
         ..Default::default()
@@ -169,7 +172,10 @@ pub fn elevator_aero(area_m2: f32, chord_m: f32) -> AeroZone {
 pub fn vfin_aero(area_m2: f32, chord_m: f32) -> AeroZone {
     AeroZone {
         cl: AeroCoeff::Scalar(0.0),
-        cd: AeroCoeff::Placeholder,
+        cd: AeroCoeff::Scalar(sourced!(
+            0.01,
+            "Estimate: symmetric airfoil profile drag at low beta"
+        )),
         cy: AeroCoeff::Placeholder,
         area_m2,
         chord_m,
