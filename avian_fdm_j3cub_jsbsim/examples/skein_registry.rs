@@ -11,9 +11,12 @@
 //! The app is headless. Stop it with Ctrl+C.
 //!
 //! The Blender objects carry `J3CubAircraft`, `J3CubZone`, and
-//! `J3CubHullCollider`. They carry no mass. The scripts in `assets/blender/`
+//! `J3CubHullCollider`. They carry no mass. `J3CubPlugin` adds the avian_fdm
+//! components and the zone masses from Rust. The scripts in `assets/blender/`
 //! write these components.
 
+use avian3d::prelude::*;
+use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubPlugin;
 use bevy::gltf::GltfPlugin;
 use bevy::prelude::*;
@@ -25,7 +28,11 @@ fn main() {
             MinimalPlugins,
             AssetPlugin::default(),
             GltfPlugin::default(),
+            // Before J3CubPlugin, which adds a SkeinPlugin without BRP otherwise.
             SkeinPlugin { handle_brp: true },
+            bevy::transform::TransformPlugin,
+            PhysicsPlugins::default(),
+            AircraftFdmPlugin::default(),
             J3CubPlugin,
         ))
         .run();

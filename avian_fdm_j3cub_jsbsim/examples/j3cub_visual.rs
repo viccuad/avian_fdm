@@ -1,13 +1,14 @@
 //! J-3 Cub simulation with real-time force visualisation.
 //!
-//! Opens a 3D window showing the aircraft outline and aerodynamic force arrows.
+//! Opens a 3D window showing the J-3 Cub zone set (the hull meshes from Blender)
+//! and the aerodynamic force arrows.
 //! The in-app legend is generated at startup from the live [`FdmGizmos`] config,
 //! so each label is rendered in its actual gizmo colour. Disabled channels (`None`)
 //! are automatically omitted from the legend.
 //!
 //! **Run with:**
 //! ```sh
-//! cargo run --example j3cub_visual --features presets,debug-plugin --release
+//! cargo run -p avian_fdm_j3cub_jsbsim --example j3cub_visual --release
 //! ```
 //!
 //! **Flight controls (keyboard):**
@@ -26,12 +27,14 @@
 //! - **Scroll wheel** — zoom in / out
 //!
 //! - **R** — restart (reset position, velocity, controls)
+//! - **C** - show or hide the zone hulls and the collider gizmos
 //!
 //! Press **Escape** to quit.
 
 use avian3d::prelude::{AngularVelocity, LinearVelocity, PhysicsPlugins, Rotation};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubPlugin, J3CubReady};
 use bevy::dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridPlugin, InfiniteGridSettings};
 use bevy::input::gamepad::{Gamepad, GamepadAxis};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -52,6 +55,7 @@ fn main() {
         .add_plugins(PhysicsPlugins::default())
         .add_plugins(AircraftFdmPlugin::default())
         .add_plugins(AircraftFdmDebugPlugin)
+        .add_plugins(J3CubPlugin)
         // The net force (white) shows deviations from trim equilibrium.
         // Scale chosen so a 500 N net force produces a 5 m arrow: easy to read.
         // The total aero and weight arrows are turned off so the net force
@@ -67,6 +71,7 @@ fn main() {
         )
         .init_resource::<OrbitCamera>()
         .add_systems(Startup, (spawn_aircraft, spawn_scene, spawn_legend))
+        .add_observer(start_flight)
         .add_systems(
             Update,
             (
@@ -122,13 +127,18 @@ impl Default for OrbitCamera {
 
 // ── Startup ───────────────────────────────────────────────────────────────────
 
-fn spawn_aircraft(mut commands: Commands) {
+fn spawn_aircraft(mut commands: Commands, asset_server: Res<AssetServer>) {
     let level = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    let root = j3cub::spawn(
+    j3cub::spawn(
         &mut commands,
+        &asset_server,
         Transform::from_xyz(0.0, 1000.0, 0.0).with_rotation(level),
     );
-    commands.entity(root).insert((
+}
+
+/// The zone set has loaded: start at cruise airspeed with 60% throttle.
+fn start_flight(ready: On<J3CubReady>, mut commands: Commands) {
+    commands.entity(ready.entity).insert((
         LinearVelocity(Vec3::new(27.0, 0.0, 0.0)),
         ControlInputs {
             throttle: 0.6,
@@ -379,12 +389,20 @@ fn orbit_camera(
     cam.look_at(focus, Vec3::Y);
 }
 
-/// Toggles the collider wireframe overlay on/off when **C** is pressed.
+/// Shows or hides the zone hull meshes and the collider gizmos when **C** is pressed.
 ///
 /// The [`ShowColliders`] resource is provided by [`AircraftFdmDebugPlugin`].
-fn toggle_colliders(keys: Res<ButtonInput<KeyCode>>, mut show: ResMut<ShowColliders>) {
+fn toggle_colliders(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut show: ResMut<ShowColliders>,
+    mut hulls: Query<&mut Visibility, With<J3CubHullCollider>>,
+) {
     if keys.just_pressed(KeyCode::KeyC) {
         show.0 = !show.0;
+        for mut visibility in &mut hulls {
+            visibility.toggle_visible_hidden();
+            visibility.toggle_inherited_hidden();
+        }
     }
 }
 

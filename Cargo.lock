@@ -511,11 +511,17 @@ dependencies = [
  "avian_fdm",
  "bevy",
  "bevy_app",
+ "bevy_asset",
  "bevy_ecs",
+ "bevy_gltf",
+ "bevy_image",
+ "bevy_log",
  "bevy_math",
+ "bevy_mesh",
  "bevy_reflect",
  "bevy_skein",
  "bevy_transform",
+ "bevy_world_serialization",
  "uom",
 ]
 
