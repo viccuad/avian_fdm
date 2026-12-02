@@ -615,12 +615,116 @@ pub mod foil_tools {
     }
 }
 
+/// Typical masses of the J3Cub component groups.
+///
+/// The ranges come from the draft mass table of `plan-j3cub-blender.md`. They
+/// are estimates for a restored J-3, not measured values.
+pub mod mass_budget {
+    use super::jsbsim;
+    use avian_fdm::sourced;
+    use uom::si::f32::Mass;
+    use uom::si::mass::pound;
+    use uom::si::ratio::ratio;
+
+    /// One component group with its typical mass range.
+    #[derive(Clone, Copy, Debug)]
+    pub struct MassBudgetItem {
+        /// Name of the component group.
+        pub name: &'static str,
+        /// Lower end of the typical range.
+        pub min: Mass,
+        /// Upper end of the typical range.
+        pub max: Mass,
+    }
+
+    impl MassBudgetItem {
+        fn pounds(name: &'static str, min: f32, max: f32) -> Self {
+            Self {
+                name,
+                min: Mass::new::<pound>(min),
+                max: Mass::new::<pound>(max),
+            }
+        }
+
+        /// Middle of the typical range.
+        pub fn mid(&self) -> Mass {
+            (self.min + self.max) / 2.0
+        }
+    }
+
+    /// Name of the engine group.
+    pub const ENGINE: &str = "Engine, mount, propeller, cowling";
+    /// Name of the fuselage structure group.
+    pub const FUSELAGE: &str = "Fuselage structure and covering";
+    /// Name of the wing group (with the ailerons and the struts).
+    pub const WING: &str = "Wing group";
+    /// Name of the empennage group.
+    pub const EMPENNAGE: &str = "Empennage";
+    /// Name of the landing gear group. Its range includes the wheels.
+    pub const LANDING_GEAR: &str = "Landing gear and wheels";
+    /// Name of the fuel system group (without the fuel).
+    pub const FUEL_SYSTEM: &str = "Fuel system, tank, lines";
+    /// Name of the electrical, instruments, and controls group.
+    pub const ELECTRICAL: &str = "Electrical, instruments, controls";
+    /// Name of the seats group.
+    pub const SEATS: &str = "Seats, upholstery, safety harnesses";
+
+    /// The component groups of the empty aircraft.
+    pub fn items() -> [MassBudgetItem; 8] {
+        sourced!(
+            [
+                MassBudgetItem::pounds(ENGINE, 190.0, 220.0),
+                MassBudgetItem::pounds(FUSELAGE, 150.0, 190.0),
+                MassBudgetItem::pounds(WING, 130.0, 160.0),
+                MassBudgetItem::pounds(EMPENNAGE, 25.0, 40.0),
+                MassBudgetItem::pounds(LANDING_GEAR, 40.0, 55.0),
+                MassBudgetItem::pounds(FUEL_SYSTEM, 15.0, 25.0),
+                MassBudgetItem::pounds(ELECTRICAL, 20.0, 40.0),
+                MassBudgetItem::pounds(SEATS, 20.0, 35.0),
+            ],
+            "Estimate: draft mass table, plan-j3cub-blender.md"
+        )
+    }
+
+    /// The groups as structure: JSBSim excludes the two default wheels from
+    /// the empty weight. Thus, the landing gear group is the legs and the tail
+    /// wheel only (its range less the JSBSim wheels).
+    fn structure_items() -> [MassBudgetItem; 8] {
+        let wheels = jsbsim::main_wheel(-1.0).mass + jsbsim::main_wheel(1.0).mass;
+        items().map(|item| {
+            if item.name == LANDING_GEAR {
+                MassBudgetItem {
+                    min: item.min - wheels,
+                    max: item.max - wheels,
+                    ..item
+                }
+            } else {
+                item
+            }
+        })
+    }
+
+    /// Start mass of each group in the empty aircraft.
+    ///
+    /// Each group starts from the middle of its structure range (see
+    /// [`LANDING_GEAR`]). Then, one factor scales all groups so that their sum
+    /// is the JSBSim empty mass.
+    pub fn empty_start_masses() -> [(&'static str, Mass); 8] {
+        let mids = structure_items().map(|item| (item.name, item.mid()));
+        let sum = mids
+            .iter()
+            .fold(Mass::new::<pound>(0.0), |acc, (_, m)| acc + *m);
+        let factor = (jsbsim::empty().mass / sum).get::<ratio>();
+        mids.map(|(name, m)| (name, m * factor))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::units::slug_square_foot;
     use super::*;
     use uom::si::area::square_meter;
-    use uom::si::mass::kilogram;
+    use uom::si::mass::{kilogram, pound};
     use uom::si::moment_of_inertia::kilogram_square_meter;
 
     fn close(a: f32, b: f32, tol: f32) -> bool {
@@ -706,5 +810,14 @@ mod tests {
         let area = foil_tools::wing_area() / jsbsim::wing_area();
         assert!(close(span.value, 1.0, 0.01));
         assert!(close(area.value, 1.0, 0.01));
+    }
+
+    #[test]
+    fn empty_start_masses_sum_to_jsbsim_empty() {
+        let masses = mass_budget::empty_start_masses();
+        let sum: f32 = masses.iter().map(|(_, m)| m.get::<pound>()).sum();
+        assert!(close(sum, 760.0, 0.01));
+        let engine = masses[0].1.get::<pound>();
+        assert!(close(engine, 238.8, 0.1), "engine = {engine}");
     }
 }
