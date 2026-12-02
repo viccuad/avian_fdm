@@ -323,6 +323,29 @@ pub mod jsbsim {
     }
 }
 
+/// Reference wing data from <https://foil.tools/community/ref-piper-j3-cub>.
+pub mod foil_tools {
+    use avian_fdm::sourced;
+    use uom::si::area::square_millimeter;
+    use uom::si::f32::{Area, Length};
+    use uom::si::length::millimeter;
+
+    /// Wing span.
+    pub fn wing_span() -> Length {
+        Length::new::<millimeter>(sourced!(10730.0, "foil.tools: ref-piper-j3-cub, Span"))
+    }
+
+    /// Wing area.
+    pub fn wing_area() -> Area {
+        Area::new::<square_millimeter>(sourced!(16_577_850.0, "foil.tools: ref-piper-j3-cub, Area"))
+    }
+
+    /// Mean aerodynamic chord.
+    pub fn mac() -> Length {
+        Length::new::<millimeter>(sourced!(1545.0, "foil.tools: ref-piper-j3-cub, MAC"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::units::slug_square_foot;
@@ -406,5 +429,13 @@ mod tests {
             loaded.inertia.iyy.get::<kilogram_square_meter>(),
             0.1
         ));
+    }
+
+    #[test]
+    fn foil_tools_agrees_with_jsbsim() {
+        let span = foil_tools::wing_span() / jsbsim::wing_span();
+        let area = foil_tools::wing_area() / jsbsim::wing_area();
+        assert!(close(span.value, 1.0, 0.01));
+        assert!(close(area.value, 1.0, 0.01));
     }
 }
