@@ -717,6 +717,196 @@ pub mod mass_budget {
         let factor = (jsbsim::empty().mass / sum).get::<ratio>();
         mids.map(|(name, m)| (name, m * factor))
     }
+
+    /// Widening of the typical ranges for the `Realistic` layout, on both sides.
+    ///
+    /// The JSBSim empty weight (760 lb) is 20 lb above the sum of the typical
+    /// maximums (740 lb). Thus, the exact typical ranges cannot give the JSBSim
+    /// mass and CG.
+    pub const REALISTIC_MARGIN: f32 = sourced!(
+        0.10,
+        "Estimate: smallest round margin that contains the JSBSim empty weight"
+    );
+
+    /// A JSBSim pointmass that a zone carries.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ZonePointMass {
+        /// The pilot in the back seat.
+        Pilot,
+        /// The fuel of tank 0.
+        Fuel,
+        /// The default left wheel.
+        LeftWheel,
+        /// The default right wheel.
+        RightWheel,
+    }
+
+    impl ZonePointMass {
+        /// The JSBSim pointmass.
+        pub fn point_mass(self) -> super::PointMass {
+            match self {
+                Self::Pilot => jsbsim::pilot(),
+                Self::Fuel => jsbsim::fuel(),
+                Self::LeftWheel => jsbsim::main_wheel(-1.0),
+                Self::RightWheel => jsbsim::main_wheel(1.0),
+            }
+        }
+    }
+
+    /// One zone of the J3Cub zone set and the mass that it carries.
+    #[derive(Clone, Copy, Debug)]
+    pub struct ZoneComposition {
+        /// Name of the zone object in `J3Cub_fdm.blend`, and of its glTF node.
+        pub zone: &'static str,
+        /// (group, weight) pairs. The zone carries the part weight / (sum of
+        /// the weights of the group in all zones) of each group.
+        pub groups: &'static [(&'static str, f32)],
+        /// The JSBSim pointmass in the zone. It has the JSBSim mass in all layouts.
+        pub point_mass: Option<ZonePointMass>,
+    }
+
+    const fn zone(
+        zone: &'static str,
+        groups: &'static [(&'static str, f32)],
+        point_mass: Option<ZonePointMass>,
+    ) -> ZoneComposition {
+        ZoneComposition {
+            zone,
+            groups,
+            point_mass,
+        }
+    }
+
+    /// The zones of the J3Cub zone set and the budget groups that they carry.
+    ///
+    /// The wing and empennage weights split each group over its zones.
+    pub const ZONES: [ZoneComposition; 22] = sourced!(
+        [
+            zone("FDM_Engine", &[(ENGINE, 1.0)], None),
+            zone(
+                "FDM_Fuselage_Fwd",
+                &[
+                    (
+                        FUSELAGE,
+                        sourced!(
+                            0.6,
+                            "Estimate (LLM-assisted): the cabin section carries more structure per length than the aft truss; plan-j3cub-blender.md (mass budget, 2026-10-28)"
+                        )
+                    ),
+                    (FUEL_SYSTEM, 1.0),
+                    (ELECTRICAL, 1.0),
+                    (SEATS, 1.0)
+                ],
+                None,
+            ),
+            zone(
+                "FDM_Fuselage_Aft",
+                &[(
+                    FUSELAGE,
+                    sourced!(0.4, "Estimate (LLM-assisted): 1 minus the FDM_Fuselage_Fwd part")
+                )],
+                None,
+            ),
+            zone("FDM_Wing1_L", &[(WING, 12.5)], None),
+            zone("FDM_Wing1_R", &[(WING, 12.5)], None),
+            zone("FDM_Wing2_L", &[(WING, 9.2)], None),
+            zone("FDM_Wing2_R", &[(WING, 9.2)], None),
+            zone("FDM_Wing3_L", &[(WING, 9.3)], None),
+            zone("FDM_Wing3_R", &[(WING, 9.3)], None),
+            zone("FDM_Wing4_L", &[(WING, 3.8)], None),
+            zone("FDM_Wing4_R", &[(WING, 3.8)], None),
+            zone("FDM_Aileron_L", &[(WING, 3.5)], None),
+            zone("FDM_Aileron_R", &[(WING, 3.5)], None),
+            zone("FDM_HStab", &[(EMPENNAGE, 6.5)], None),
+            zone("FDM_Elevator", &[(EMPENNAGE, 4.5)], None),
+            zone("FDM_VFin", &[(EMPENNAGE, 2.5)], None),
+            zone("FDM_Rudder", &[(EMPENNAGE, 3.7)], None),
+            zone(
+                "FDM_Gear_L",
+                &[(LANDING_GEAR, 5.0)],
+                Some(ZonePointMass::LeftWheel),
+            ),
+            zone(
+                "FDM_Gear_R",
+                &[(LANDING_GEAR, 5.0)],
+                Some(ZonePointMass::RightWheel),
+            ),
+            zone("FDM_TailWheel", &[(LANDING_GEAR, 1.9)], None),
+            zone("FDM_Pilot", &[], Some(ZonePointMass::Pilot)),
+            zone("FDM_Fuel", &[], Some(ZonePointMass::Fuel)),
+        ],
+        "Estimate: zone split of the mass budget, plan-j3cub-blender.md (zone set, 2026-10-28)"
+    );
+
+    /// The composition of the zone `name`.
+    pub fn zone_composition(name: &str) -> Option<&'static ZoneComposition> {
+        ZONES.iter().find(|z| z.zone == name)
+    }
+
+    fn group_weight(group: &str) -> f32 {
+        ZONES
+            .iter()
+            .flat_map(|z| z.groups)
+            .filter(|(g, _)| *g == group)
+            .map(|(_, w)| w)
+            .sum()
+    }
+
+    impl ZoneComposition {
+        /// Sum of `value(group) * share` over the groups of this zone.
+        fn sum_of_shares(&self, value: impl Fn(&str) -> Mass) -> Mass {
+            self.groups
+                .iter()
+                .fold(Mass::new::<pound>(0.0), |acc, (group, weight)| {
+                    acc + value(group) * (*weight / group_weight(group))
+                })
+        }
+
+        /// Start mass of the structure in this zone, without the JSBSim pointmass.
+        pub fn start_mass(&self) -> Mass {
+            let starts = empty_start_masses();
+            self.sum_of_shares(|group| {
+                starts
+                    .iter()
+                    .find(|(name, _)| *name == group)
+                    .unwrap_or_else(|| panic!("unknown mass budget group {group}"))
+                    .1
+            })
+        }
+
+        /// Typical range of the structure in this zone (min, max), without the
+        /// JSBSim pointmass.
+        pub fn typical_range(&self) -> (Mass, Mass) {
+            let items = structure_items();
+            let item = |group: &str| {
+                *items
+                    .iter()
+                    .find(|item| item.name == group)
+                    .unwrap_or_else(|| panic!("unknown mass budget group {group}"))
+            };
+            (
+                self.sum_of_shares(|group| item(group).min),
+                self.sum_of_shares(|group| item(group).max),
+            )
+        }
+
+        /// Range of the structure in this zone for the `Realistic` layout: the
+        /// typical range, widened by [`REALISTIC_MARGIN`] on both sides.
+        pub fn realistic_range(&self) -> (Mass, Mass) {
+            let (min, max) = self.typical_range();
+            (
+                min * (1.0 - REALISTIC_MARGIN),
+                max * (1.0 + REALISTIC_MARGIN),
+            )
+        }
+
+        /// Mass of the JSBSim pointmass in this zone (zero without a pointmass).
+        pub fn point_mass(&self) -> Mass {
+            self.point_mass
+                .map(|p| p.point_mass().mass)
+                .unwrap_or(Mass::new::<pound>(0.0))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -819,5 +1009,44 @@ mod tests {
         assert!(close(sum, 760.0, 0.01));
         let engine = masses[0].1.get::<pound>();
         assert!(close(engine, 238.8, 0.1), "engine = {engine}");
+    }
+
+    /// Each budget group is in at least one zone. The zone start masses sum to
+    /// the JSBSim empty mass, and with the pointmasses to the loaded mass.
+    #[test]
+    fn zone_start_masses_sum_to_jsbsim() {
+        for item in mass_budget::items() {
+            assert!(
+                mass_budget::ZONES
+                    .iter()
+                    .any(|z| z.groups.iter().any(|(g, _)| *g == item.name)),
+                "group {} is in no zone",
+                item.name
+            );
+        }
+        let empty: f32 = mass_budget::ZONES
+            .iter()
+            .map(|z| z.start_mass().get::<pound>())
+            .sum();
+        let points: f32 = mass_budget::ZONES
+            .iter()
+            .map(|z| z.point_mass().get::<pound>())
+            .sum();
+        assert!(close(empty, 760.0, 0.01), "empty = {empty}");
+        assert!(
+            close(empty + points, 1030.0, 0.01),
+            "loaded = {}",
+            empty + points
+        );
+    }
+
+    /// The start mass of each zone is inside its range of the `Realistic` layout.
+    #[test]
+    fn zone_start_masses_are_in_the_realistic_range() {
+        for z in mass_budget::ZONES.iter().filter(|z| !z.groups.is_empty()) {
+            let (min, max) = z.realistic_range();
+            let start = z.start_mass();
+            assert!(min <= start && start <= max, "{}", z.zone);
+        }
     }
 }
