@@ -75,6 +75,7 @@ fn start(ready: On<J3CubReady>, mut commands: Commands) {
 The zone shapes come from `assets/blender/J3Cub_fdm.blend`. The zone masses are in Rust
 (`j3cub::ZONE_MASSES`). Two mass layouts are available through the resource
 `J3CubMassLayout`: `Realistic` (the default) and `MatchJsbsim` (agrees with the JSBSim inertia).
+The workflow is in `docs/blender_workflow.md`.
 
 See the `examples/` directory for runnable demos.
 
