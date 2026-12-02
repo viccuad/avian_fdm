@@ -92,6 +92,9 @@ pub enum AircraftFdmSystems {
 /// warning for each table structure error (unsorted breakpoints, dimension
 /// mismatches, NaN or Inf values). To disable these checks, set
 /// `AircraftFdmPlugin { validate_on_startup: false }`.
+///
+/// In all builds, a `Last` system logs a warning for each new `AeroZone` or
+/// `EngineZone` without a `Transform`, as The FDM skips such a zone.
 pub struct AircraftFdmPlugin {
     /// Runs [`validate_aero_zones`] and [`validate_rigid_bodies`] in
     /// `PostStartup`. Default: `true` in debug builds, `false` in release
@@ -144,10 +147,44 @@ impl Plugin for AircraftFdmPlugin {
             .add_systems(PreUpdate, resolve_airfoil_names);
 
         register_fdm_systems(app);
+        app.add_systems(Last, warn_zones_without_transform);
 
         if self.validate_on_startup {
             app.add_systems(PostStartup, (validate_rigid_bodies, validate_aero_zones));
         }
+    }
+}
+
+/// Logs a warning for each new `AeroZone` or `EngineZone` entity without a
+/// `Transform`.
+///
+/// The FDM systems query the `Transform` of each zone, so they skip a zone
+/// without one. The zone components do not require `Transform`, because a
+/// default (the root origin) gives wrong forces with no sign of the error.
+///
+/// It runs in `Last`, in all builds. Thus, it also checks the zones of a glTF
+/// scene, and a `Transform` that a command inserted in the same frame is
+/// already there.
+#[allow(clippy::type_complexity)]
+fn warn_zones_without_transform(
+    zones: Query<
+        (Entity, Option<&Name>, Has<crate::components::EngineZone>),
+        (
+            Or<(
+                Added<crate::components::AeroZone>,
+                Added<crate::components::EngineZone>,
+            )>,
+            Without<Transform>,
+        ),
+    >,
+) {
+    for (entity, name, is_engine) in &zones {
+        let kind = if is_engine { "EngineZone" } else { "AeroZone" };
+        warn!(
+            "{kind} {entity} ({}) has no Transform. Insert one with the zone position in the \
+             body frame of the root. The FDM skips this zone.",
+            name.map_or("no name", Name::as_str)
+        );
     }
 }
 

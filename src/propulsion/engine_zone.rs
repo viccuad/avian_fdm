@@ -3,9 +3,12 @@
 use crate::_bevy::*;
 use serde::{Deserialize, Serialize};
 
-/// Configuration of a piston engine. Attach it to the engine child entity,
-/// together with an Avian [`avian3d::prelude::Collider`] and
-/// [`avian3d::prelude::ColliderDensity`].
+/// Configuration of a piston engine. Attach it to an engine entity that is a
+/// direct child of the aircraft root entity, like an `AeroZone`.
+///
+/// The engine mass comes from an Avian collider. The collider can be on the
+/// engine entity or on a descendant of it, for example on the mesh entity of
+/// a glTF node.
 ///
 /// In each physics step, `compute_engine_zone_forces` writes the thrust and
 /// the world position of the engine into the `ZoneForce` of this entity.
@@ -21,6 +24,11 @@ use serde::{Deserialize, Serialize};
 /// ## Required components
 ///
 /// - ZoneForce: the FDM writes it in each physics step. Do not change it.
+///
+/// Insert a `Transform` too: the position and orientation of the zone in the
+/// body frame of the root. The crate does not insert a default, because a zone
+/// at the root origin gives wrong forces with no sign of the error. Without a
+/// `Transform`, the FDM skips the zone, and `AircraftFdmPlugin` logs a warning.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug)]
 #[reflect(Component, Serialize, Deserialize)]
 #[require(crate::components::zone_force::ZoneForce)]

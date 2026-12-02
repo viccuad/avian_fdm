@@ -2,7 +2,7 @@
 
 use crate::_bevy::*;
 use avian3d::math::{ToF32Precision, ToRealPrecision};
-use avian3d::prelude::{ColliderOf, Position, Rotation};
+use avian3d::prelude::{Position, Rotation};
 
 use super::engine_zone::EngineZone;
 use super::throttle::interp_curve;
@@ -15,6 +15,10 @@ pub(super) const RHO_0: f32 = 1.225;
 
 /// Calculates the thrust of each engine zone and writes it to its `ZoneForce`.
 ///
+/// It finds the aircraft root through the `ChildOf` of the engine entity, like
+/// `compute_aero_forces`. Thus, the engine collider can be on a descendant of
+/// the engine entity.
+///
 /// It runs before `compute_aero_forces`, which adds the thrust to the root entity.
 /// The attitude comes from the Avian [`Rotation`] of the root entity, because
 /// `GlobalTransform` would be one step old during `BroadPhase`.
@@ -23,7 +27,7 @@ pub(crate) fn compute_engine_zone_forces(
     mut engine_query: Query<(
         &EngineZone,
         &Transform,
-        &ColliderOf,
+        &ChildOf,
         &mut ZoneForce,
         Option<&Failure>,
     )>,
@@ -35,7 +39,8 @@ pub(crate) fn compute_engine_zone_forces(
         &Rotation,
     )>,
 ) {
-    for (engine, engine_transform, col_of, mut zone_force, opt_failure) in engine_query.iter_mut() {
+    for (engine, engine_transform, child_of, mut zone_force, opt_failure) in engine_query.iter_mut()
+    {
         *zone_force = ZoneForce::default();
 
         let remaining = get_remaining(opt_failure);
@@ -43,7 +48,7 @@ pub(crate) fn compute_engine_zone_forces(
             continue;
         }
 
-        let Ok((ctrl, atmos, flight, pos, rot)) = root_query.get_mut(col_of.body) else {
+        let Ok((ctrl, atmos, flight, pos, rot)) = root_query.get_mut(child_of.parent()) else {
             continue;
         };
 
