@@ -40,7 +40,21 @@ pub fn wing_aspect_ratio() -> f32 {
 /// `AeroZone::airfoil_name`.
 pub const USA35B_WING_NAME: &str = "USA-35B";
 
-/// USA-35B with the post-stall extension for the J3Cub wing.
+/// Span efficiency of the lift distribution of the J3Cub wing, for the
+/// lifting-line correction of the section data.
+///
+/// The Glauert factor tau of a rectangular wing with AR 7 is about 0.15. The
+/// lift curve slope is then a0 / (1 + a0 * (1 + tau) / (pi * AR)), so e = 1 / (1 + tau).
+pub const WING_LIFT_SPAN_EFFICIENCY: f32 = avian_fdm::sourced!(
+    0.87,
+    "Estimate: Glauert tau of about 0.15 for a rectangular wing of AR 7 (Anderson, Fundamentals of Aerodynamics, fig. 5.20); e = 1 / (1 + tau)"
+);
+
+/// USA-35B with the finite-wing correction and the post-stall extension for
+/// the J3Cub wing.
+///
+/// The lifting-line correction ([`AirfoilData::with_finite_wing`]) makes each
+/// wing zone lift like a strip of the finite J3Cub wing.
 ///
 /// All wing zones use the aspect ratio of the full wing
 /// ([`wing_aspect_ratio`]), not the aspect ratio of one panel. The cuts between
@@ -48,7 +62,10 @@ pub const USA35B_WING_NAME: &str = "USA-35B";
 /// The extension changes the coefficients only outside the range of the polar
 /// table (alpha < -20 deg or alpha > 25 deg).
 pub fn usa35b_wing() -> AirfoilData {
-    usa35b().with_post_stall(wing_aspect_ratio())
+    let ar = wing_aspect_ratio();
+    usa35b()
+        .with_finite_wing(ar, WING_LIFT_SPAN_EFFICIENCY)
+        .with_post_stall(ar)
 }
 
 // ---------------------------------------------------------------------------
