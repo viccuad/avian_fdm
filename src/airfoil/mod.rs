@@ -19,8 +19,10 @@
 //! 1. Export a polar CSV from [foil.tools](https://foil.tools).
 //! 2. Embed the CSV at compile time with `include_str!`.
 //! 3. Parse it with [`foil_tools::parse_foil_tools_csv`].
-//! 4. Optionally, extend it into the post-stall range with [`AirfoilData::with_post_stall`].
-//! 5. Register the result.
+//! 4. For a wing, change the 2-D section data into finite-wing data with
+//!    [`AirfoilData::with_finite_wing`]. Without this step, the wing lifts too much.
+//! 5. Optionally, extend it into the post-stall range with [`AirfoilData::with_post_stall`].
+//! 6. Register the result.
 //!
 //! ```rust,no_run
 //! # use avian_fdm::prelude::*;
@@ -36,6 +38,7 @@
 //!         parse_foil_tools_csv(my_foil_csv)
 //!             .expect("embedded polar CSV must parse cleanly")
 //!             .ncrit9                         // select the Ncrit slice
+//!             .with_finite_wing(7.0, 0.87)    // aspect ratio and span efficiency of the wing
 //!             .with_post_stall(7.0)           // aspect ratio of the lifting surface
 //!     );
 //! ```
