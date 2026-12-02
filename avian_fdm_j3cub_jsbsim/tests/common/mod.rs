@@ -7,7 +7,7 @@ use std::time::Duration;
 use avian3d::prelude::*;
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubMassLayout, J3CubPlugin, J3CubReady};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
@@ -18,7 +18,7 @@ pub const AERO_ZONES: usize = 17;
 
 /// Headless app with physics, avian_fdm, and `J3CubPlugin`. `J3CubPlugin`
 /// adds the asset, image, mesh, scene, glTF, and Skein plugins.
-pub fn j3cub_app(dt_s: f64) -> App {
+pub fn j3cub_app(dt_s: f64, layout: J3CubMassLayout) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -27,6 +27,7 @@ pub fn j3cub_app(dt_s: f64) -> App {
         AircraftFdmPlugin::default(),
         J3CubPlugin,
     ))
+    .insert_resource(layout)
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         dt_s,
     )));

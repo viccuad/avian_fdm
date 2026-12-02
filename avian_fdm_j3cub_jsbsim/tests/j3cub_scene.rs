@@ -113,12 +113,12 @@ fn markers_become_fdm_components() {
     assert!(world.get::<AeroZone>(engine).is_none());
 }
 
-/// The hull collider of a mesh child adds the start mass of its zone name to
-/// the aircraft.
+/// The hull collider of a mesh child adds the table mass of its zone name in
+/// the selected layout to the aircraft. A layout change updates the aircraft mass.
 #[test]
 fn hull_collider_from_mesh_adds_mass() {
-    use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubHullCollider;
-    let start_kg = j3cub::zone_start_mass_kg("FDM_HStab").expect("FDM_HStab mass");
+    use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubMassLayout};
+    let table = j3cub::zone_masses("FDM_HStab").expect("FDM_HStab mass");
     // J3CubPlugin adds the asset and mesh plugins.
     let mut app = app();
     let mesh = app
@@ -166,5 +166,18 @@ fn hull_collider_from_mesh_adds_mass() {
     };
     assert!(app.world().get::<Collider>(hull).is_some(), "hull collider");
     let mass = root_mass(&app);
-    assert!((mass - start_kg).abs() < 1e-4, "root mass = {mass}");
+    assert!(
+        (mass - table.realistic_kg).abs() < 1e-4,
+        "realistic root mass = {mass}"
+    );
+
+    *app.world_mut().resource_mut::<J3CubMassLayout>() = J3CubMassLayout::MatchJsbsim;
+    for _ in 0..3 {
+        app.update();
+    }
+    let mass = root_mass(&app);
+    assert!(
+        (mass - table.jsbsim_kg).abs() < 1e-4,
+        "MatchJsbsim root mass = {mass}"
+    );
 }

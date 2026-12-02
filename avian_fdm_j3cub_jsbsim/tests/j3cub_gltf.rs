@@ -2,7 +2,7 @@
 //! headless app, and checks the result in avian_fdm.
 //!
 //! This is the authoritative check of the mass properties. The zone masses
-//! are the start masses of the mass budget (`j3cub_source::mass_budget::ZONES`).
+//! come from `j3cub::ZONE_MASSES` (see `tests/mass_calibration.rs`).
 
 mod common;
 
@@ -10,15 +10,15 @@ use avian3d::prelude::*;
 use avian_fdm::components::{AeroZone, AircraftGeometry};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubZone};
-use avian_fdm_j3cub_jsbsim::presets::j3cub_source::{jsbsim, mass_budget, StructuralLocation};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubMassLayout, J3CubZone};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_source::{jsbsim, StructuralLocation};
 use bevy::prelude::*;
 use common::{j3cub_app, load_j3cub, mass_properties, MassProperties, AERO_ZONES, ZONES};
 use uom::si::mass::kilogram;
 use uom::si::moment_of_inertia::kilogram_square_meter;
 
 fn app() -> App {
-    let mut app = j3cub_app(1.0 / 60.0);
+    let mut app = j3cub_app(1.0 / 60.0, J3CubMassLayout::Realistic);
     app.insert_resource(Gravity::ZERO);
     app
 }
@@ -86,26 +86,26 @@ fn gltf_zone_set_loads_and_matches_jsbsim_mass() {
     let markers = world.query::<&J3CubZone>().iter(world).count();
     assert_eq!(markers, AERO_ZONES + 1);
 
-    // Each zone hull has exactly one zone in the mass budget, and each budget
-    // zone has a hull.
+    // Each zone hull has exactly one mass entry, and each entry has a hull.
     let mut hull_names: Vec<String> = world
         .query_filtered::<&Name, With<J3CubHullCollider>>()
         .iter(world)
         .map(|n| n.to_string())
         .collect();
     hull_names.sort();
-    let mut budget_names: Vec<String> = mass_budget::ZONES
+    let mut table_names: Vec<String> = j3cub::ZONE_MASSES
         .iter()
-        .map(|z| z.zone.to_string())
+        .map(|m| m.zone.to_string())
         .collect();
-    budget_names.sort();
+    table_names.sort();
     assert_eq!(hull_names.len(), ZONES);
-    assert_eq!(hull_names, budget_names, "zone hulls vs mass_budget::ZONES");
-    for left in mass_budget::ZONES.iter().filter(|z| z.zone.ends_with("_L")) {
+    assert_eq!(hull_names, table_names, "zone hulls vs j3cub::ZONE_MASSES");
+    for left in j3cub::ZONE_MASSES.iter().filter(|m| m.zone.ends_with("_L")) {
         let right_name = format!("{}_R", left.zone.trim_end_matches("_L"));
+        let right = j3cub::zone_masses(&right_name).expect("right zone");
         assert_eq!(
-            j3cub::zone_start_mass_kg(left.zone),
-            j3cub::zone_start_mass_kg(&right_name),
+            (left.realistic_kg, left.jsbsim_kg),
+            (right.realistic_kg, right.jsbsim_kg),
             "{} vs {right_name}",
             left.zone
         );
@@ -137,14 +137,36 @@ fn gltf_zone_set_loads_and_matches_jsbsim_mass() {
         "mirror"
     );
 
-    // The start masses sum to the JSBSim loaded mass. The CG and the inertia
-    // need the mass calibration.
     let target_mass = jsbsim::loaded().mass.get::<kilogram>();
-    let start = mass_properties(&app, root);
-    print("Start masses", &start);
+    let mac = jsbsim::chord().get::<uom::si::length::meter>();
+    let target_cg = jsbsim::loaded()
+        .cg
+        .body_offset_from_m(StructuralLocation::inches(0.0, 0.0, 0.0));
+
+    let realistic = mass_properties(&app, root);
+    print("Realistic", &realistic);
     assert!(
-        (start.mass_kg / target_mass - 1.0).abs() < 0.01,
-        "start mass"
+        (realistic.mass_kg / target_mass - 1.0).abs() < 0.01,
+        "realistic mass"
+    );
+    assert!(
+        (realistic.cg_body_m.x - target_cg.x).abs() < 0.01 * mac,
+        "realistic CG x"
+    );
+
+    *app.world_mut().resource_mut::<J3CubMassLayout>() = J3CubMassLayout::MatchJsbsim;
+    for _ in 0..3 {
+        app.update();
+    }
+    let jsbsim_layout = mass_properties(&app, root);
+    print("MatchJsbsim", &jsbsim_layout);
+    assert!(
+        (jsbsim_layout.mass_kg / target_mass - 1.0).abs() < 0.01,
+        "MatchJsbsim mass"
+    );
+    assert!(
+        (jsbsim_layout.cg_body_m.x - target_cg.x).abs() < 0.01 * mac,
+        "MatchJsbsim CG x"
     );
 }
 

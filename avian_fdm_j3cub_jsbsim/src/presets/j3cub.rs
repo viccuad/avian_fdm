@@ -3,14 +3,15 @@
 //! The zone shapes come from the Blender file
 //! `assets/blender/J3Cub_fdm.blend`. [`spawn`] loads them from the embedded
 //! glTF export. [`super::j3cub_scene::J3CubPlugin`] adds the avian_fdm
-//! components and the zone masses ([`zone_start_mass_kg`]) to it with the
-//! functions of this module.
+//! components and the zone masses ([`ZONE_MASSES`]) to it with the functions
+//! of this module.
 //!
-//! The aerodynamic coefficients of the tail, the controls, and the fuselage
-//! are placeholders (`AeroCoeff::Placeholder`) until they are calibrated. The
-//! zone masses are the start masses of the mass budget. The source values are
-//! in [`super::j3cub_source`], in their source units. This module converts
-//! them to SI with `uom` where it calls avian_fdm.
+//! The zone masses are calibrated values: they agree with the JSBSim mass, CG,
+//! and inertia. The aerodynamic coefficients of the tail, the controls, and the
+//! fuselage are placeholders (`AeroCoeff::Placeholder`) until they are
+//! calibrated. The source values are in [`super::j3cub_source`], in their
+//! source units. This module converts them to SI with `uom` where it calls
+//! avian_fdm.
 //!
 //! Extraction of this preset aided by LLM.
 //!
@@ -39,10 +40,9 @@ use avian_fdm::sourced;
 use uom::si::angular_velocity::revolution_per_second;
 use uom::si::area::square_meter;
 use uom::si::length::meter;
-use uom::si::mass::kilogram;
 
-use super::j3cub_scene::SCENE_PATH;
-use super::j3cub_source::{datcom, jsbsim, mass_budget};
+use super::j3cub_scene::{J3CubMassLayout, SCENE_PATH};
+use super::j3cub_source::{datcom, jsbsim};
 
 // -- Aircraft reference values ------------------------------------------------
 
@@ -212,13 +212,78 @@ pub fn fuselage_aero(area_m2: f32) -> AeroZone {
 }
 
 // -- Zone masses --------------------------------------------------------------
+//
+// The masses are calibrated against the JSBSim mass, CG, and inertia
+// (`j3cub_source::jsbsim::loaded()`). The test `tests/mass_calibration.rs`
+// (`calibrate`) reads the Avian mass properties of each zone shape and solves
+// a bounded least-squares problem for each layout. It prints this table.
+//
+// The masses depend on the zone shapes in `assets/j3cub_fdm.glb`. After a
+// change of the shapes, run the mass calibration, and then the Datcom
+// calibration: the Datcom constants depend on the CG.
 
-/// The start mass of the zone `name` (kg): its part of the mass budget and
-/// its JSBSim pointmass ([`mass_budget::ZONES`]). `None` if the zone is not in
-/// the budget.
-pub fn zone_start_mass_kg(name: &str) -> Option<f32> {
-    mass_budget::zone_composition(name)
-        .map(|zone| (zone.start_mass() + zone.point_mass()).get::<kilogram>())
+/// The masses of one zone in each [`J3CubMassLayout`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneMass {
+    /// Name of the zone in `J3Cub_fdm.blend` and in the glTF file.
+    pub zone: &'static str,
+    /// Mass in the [`J3CubMassLayout::Realistic`] layout (kg).
+    pub realistic_kg: f32,
+    /// Mass in the [`J3CubMassLayout::MatchJsbsim`] layout (kg).
+    pub jsbsim_kg: f32,
+}
+
+impl ZoneMass {
+    /// The mass of this zone in `layout` (kg).
+    pub fn kg(&self, layout: J3CubMassLayout) -> f32 {
+        match layout {
+            J3CubMassLayout::Realistic => self.realistic_kg,
+            J3CubMassLayout::MatchJsbsim => self.jsbsim_kg,
+        }
+    }
+}
+
+const fn zone_mass(zone: &'static str, realistic_kg: f32, jsbsim_kg: f32) -> ZoneMass {
+    ZoneMass {
+        zone,
+        realistic_kg,
+        jsbsim_kg,
+    }
+}
+
+/// The masses of all zones of `assets/j3cub_fdm.glb`. The gear zones contain
+/// the JSBSim wheels. The pilot and fuel zones have the JSBSim masses.
+pub const ZONE_MASSES: [ZoneMass; 22] = sourced!(
+    [
+        zone_mass("FDM_Engine", 109.7694, 78.9420),
+        zone_mass("FDM_Fuselage_Fwd", 106.7757, 169.6385),
+        zone_mass("FDM_Fuselage_Aft", 28.8322, 9.8755),
+        zone_mass("FDM_Wing1_L", 13.0275, 11.1842),
+        zone_mass("FDM_Wing1_R", 13.0275, 11.1842),
+        zone_mass("FDM_Wing2_L", 9.5882, 8.0821),
+        zone_mass("FDM_Wing2_R", 9.5882, 8.0821),
+        zone_mass("FDM_Wing3_L", 9.6924, 7.4264),
+        zone_mass("FDM_Wing3_R", 9.6924, 7.4264),
+        zone_mass("FDM_Wing4_L", 3.0370, 3.3855),
+        zone_mass("FDM_Wing4_R", 3.0370, 3.3855),
+        zone_mass("FDM_Aileron_L", 2.4249, 3.2766),
+        zone_mass("FDM_Aileron_R", 2.4249, 3.2766),
+        zone_mass("FDM_HStab", 3.8569, 2.8184),
+        zone_mass("FDM_Elevator", 2.6701, 2.2547),
+        zone_mass("FDM_VFin", 1.4834, 1.8415),
+        zone_mass("FDM_Rudder", 2.1954, 2.0648),
+        zone_mass("FDM_Gear_L", 11.9592, 10.3319),
+        zone_mass("FDM_Gear_R", 11.9592, 10.3319),
+        zone_mass("FDM_TailWheel", 0.9777, 1.4699),
+        zone_mass("FDM_Pilot", 81.6466, 81.6466),
+        zone_mass("FDM_Fuel", 29.4835, 29.4835),
+    ],
+    "Calibration: tests/mass_calibration.rs, 2026-12-01; JSBSim loaded mass, CG, and inertia"
+);
+
+/// The masses of the zone `name`, or `None` if the zone is not in [`ZONE_MASSES`].
+pub fn zone_masses(name: &str) -> Option<&'static ZoneMass> {
+    ZONE_MASSES.iter().find(|m| m.zone == name)
 }
 
 // -- Root and engine ----------------------------------------------------------
