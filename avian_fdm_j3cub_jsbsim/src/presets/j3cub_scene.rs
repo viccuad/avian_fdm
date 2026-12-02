@@ -123,7 +123,9 @@ pub enum J3CubZoneKind {
 ///
 /// The zone must be a direct child of the [`J3CubAircraft`] root. Its local
 /// `Transform` is in the avian_fdm body frame, with the origin at the origin of
-/// the JSBSim structural frame (the wing leading edge).
+/// the JSBSim structural frame (the wing leading edge). The zone coefficients
+/// are calibrated for the zone set of `assets/j3cub_fdm.glb` (see
+/// [`super::j3cub`]).
 #[derive(Component, Reflect, Default, Clone, Copy, Debug)]
 #[reflect(Component, Default)]
 pub struct J3CubZone {

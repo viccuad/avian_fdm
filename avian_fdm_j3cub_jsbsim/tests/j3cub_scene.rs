@@ -104,10 +104,13 @@ fn markers_become_fdm_components() {
         aileron_zone.control_role,
         Some(ControlSurfaceRole::AileronRight)
     );
-    // The control and tail coefficients are not calibrated yet.
-    assert!(aileron_zone.cl.is_placeholder());
+    let AeroCoeff::Scalar(cl_ail) = aileron_zone.cl else {
+        panic!("aileron CL must be a scalar");
+    };
+    assert_eq!(cl_ail, j3cub::AILERON_CL_FULL);
+
     let hstab_zone = world.get::<AeroZone>(hstab).expect("h-stab AeroZone");
-    assert!(hstab_zone.cl.is_placeholder());
+    assert!(hstab_zone.cl.evaluate(0.1, 1.0e6) > hstab_zone.cl.evaluate(0.0, 1.0e6));
 
     assert!(world.get::<EngineZone>(engine).is_some());
     assert!(world.get::<AeroZone>(engine).is_none());
