@@ -203,6 +203,45 @@ pub mod jsbsim {
         }
     }
 
+    /// Loaded aircraft as JSBSim runs it: empty, pilot, 65 lb of fuel, and the
+    /// default wheels.
+    ///
+    /// JSBSim 1.2.4 reports these values after the first step. See
+    /// `tests/probe_jsbsim_mass.py`.
+    // Keep all the digits that the probe prints, so that the source value stays unchanged.
+    #[allow(clippy::excessive_precision)]
+    pub fn loaded() -> MassProperties {
+        MassProperties {
+            mass: Mass::new::<pound>(sourced!(
+                1030.000000,
+                "JSBSim probe 2026-10-28: inertia/weight-lbs"
+            )),
+            cg: StructuralLocation::inches(
+                sourced!(15.047670, "JSBSim probe 2026-10-28: inertia/cg-x-in"),
+                sourced!(0.0, "JSBSim probe 2026-10-28: inertia/cg-y-in"),
+                sourced!(-26.370728, "JSBSim probe 2026-10-28: inertia/cg-z-in"),
+            ),
+            inertia: Inertia {
+                ixx: slug_ft2(sourced!(
+                    556.181632,
+                    "JSBSim probe 2026-10-28: inertia/ixx-slugs_ft2"
+                )),
+                iyy: slug_ft2(sourced!(
+                    428.329073,
+                    "JSBSim probe 2026-10-28: inertia/iyy-slugs_ft2"
+                )),
+                izz: slug_ft2(sourced!(
+                    907.924471,
+                    "JSBSim probe 2026-10-28: inertia/izz-slugs_ft2"
+                )),
+                ixz: slug_ft2(sourced!(
+                    3.341658,
+                    "JSBSim probe 2026-10-28: inertia/ixz-slugs_ft2"
+                )),
+            },
+        }
+    }
+
     /// The pilot in the back seat.
     pub fn pilot() -> PointMass {
         PointMass {
@@ -329,5 +368,43 @@ mod tests {
         assert!(prop.z < 0.0, "prop z = {}", prop.z);
         let blender = cg.blender_m();
         assert!(close(blender.x, 0.351, 1e-3) && close(blender.z, -0.590, 1e-3));
+    }
+
+    /// The loaded values of the probe agree with a parallel-axis calculation
+    /// from the empty values and the JSBSim pointmasses.
+    #[test]
+    fn loaded_agrees_with_parallel_axis_sum() {
+        let parts = [
+            (jsbsim::empty().mass, jsbsim::empty().cg),
+            (jsbsim::pilot().mass, jsbsim::pilot().location),
+            (jsbsim::fuel().mass, jsbsim::fuel().location),
+            (
+                jsbsim::main_wheel(-1.0).mass,
+                jsbsim::main_wheel(-1.0).location,
+            ),
+            (
+                jsbsim::main_wheel(1.0).mass,
+                jsbsim::main_wheel(1.0).location,
+            ),
+        ];
+        let total: f32 = parts.iter().map(|(m, _)| m.get::<kilogram>()).sum();
+        let cg = parts
+            .iter()
+            .map(|(m, p)| p.blender_m() * m.get::<kilogram>())
+            .sum::<Vec3>()
+            / total;
+        let mut iyy = jsbsim::empty().inertia.iyy.get::<kilogram_square_meter>();
+        for (m, p) in parts {
+            let r = p.blender_m() - cg;
+            iyy += m.get::<kilogram>() * (r.x * r.x + r.z * r.z);
+        }
+        let loaded = jsbsim::loaded();
+        assert!(close(total, loaded.mass.get::<kilogram>(), 0.01));
+        assert!((cg - loaded.cg.blender_m()).length() < 1e-4);
+        assert!(close(
+            iyy,
+            loaded.inertia.iyy.get::<kilogram_square_meter>(),
+            0.1
+        ));
     }
 }
