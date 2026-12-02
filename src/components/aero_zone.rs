@@ -29,6 +29,11 @@ use serde::{Deserialize, Serialize};
 /// ## Required components
 ///
 /// - ZoneForce: the FDM writes it in each physics step. Do not change it.
+///
+/// Insert a `Transform` too: the position and orientation of the zone in the
+/// body frame of the root. The crate does not insert a default, because a zone
+/// at the root origin gives wrong forces with no sign of the error. Without a
+/// `Transform`, the FDM skips the zone, and `AircraftFdmPlugin` logs a warning.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Debug)]
 #[reflect(Component, Serialize, Deserialize)]
 #[require(crate::components::zone_force::ZoneForce)]
