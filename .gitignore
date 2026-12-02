@@ -3,3 +3,9 @@
 /coverage
 
 /.venv
+
+# Blender backup files
+*.blend1
+
+# Python bytecode
+__pycache__/
