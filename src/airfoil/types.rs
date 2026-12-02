@@ -79,6 +79,8 @@ impl AirfoilData {
     /// wing: the lift curve slope is too high, and the lift at a given angle
     /// is too high.
     ///
+    /// ## Arguments
+    ///
     /// - `aspect_ratio`: AR of the full wing (`b^2 / S`), not of one zone.
     /// - `span_efficiency`: e of the lift distribution (1.0 for an elliptic
     ///   wing, about 0.87 for a rectangular wing with AR 7).
