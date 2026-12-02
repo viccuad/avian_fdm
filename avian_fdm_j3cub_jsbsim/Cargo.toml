@@ -24,14 +24,19 @@ debug-plugin = ["avian_fdm/debug-plugin"]
 # when this crate enables parry-f64.
 avian_fdm = { path = "../", default-features = false }
 avian3d = { version = "0.8", default-features = false, features = ["3d"] }
+bevy_app = { version = "0.20", default-features = false }
 bevy_ecs = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false }
+bevy_reflect = { version = "0.20", default-features = false }
 bevy_transform = { version = "0.20", default-features = false }
 # Source data keeps its source units (lb, in, ft^2, slug*ft^2). The crate converts
 # to the SI f32 values of avian_fdm only where it calls avian_fdm.
 uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
 
 [dev-dependencies]
+# The skein_registry example serves the type registry to the Blender add-on
+# through the Bevy Remote Protocol (default features: brp, presets).
+bevy_skein = "0.7"
 bevy = { version = "0.20", features = [
     "bevy_winit",
     "bevy_pbr",
@@ -46,3 +51,6 @@ name = "j3cub_minimal"
 [[example]]
 name = "j3cub_visual"
 required-features = ["debug-plugin"]
+
+[[example]]
+name = "skein_registry"
