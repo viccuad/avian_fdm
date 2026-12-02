@@ -5,29 +5,50 @@
 
 use avian_fdm::airfoil::foil_tools::parse_foil_tools_csv;
 use avian_fdm::airfoil::AirfoilData;
+use uom::si::ratio::ratio;
+
+use crate::presets::j3cub_source::jsbsim;
 
 /// USA-35B airfoil at Ncrit = 9 (clean atmospheric flight).
 ///
 /// Parses the embedded `assets/usa35b/usa35b_polars.csv` (foil.tools XFoil
 /// export) and returns the Ncrit=9 slice as raw polar tables.
 ///
-/// Post-stall extension is **not** applied here; [`wing_zone`] calls
-/// [`AeroZone::with_post_stall_extension`] at zone-construction time using the
-/// per-panel aspect ratio.
+/// Post-stall extension is **not** applied here. For the J3Cub wing, use
+/// [`usa35b_wing`].
 ///
 /// # Panics
 ///
 /// Panics if the embedded CSV fails to parse. This is intentional: the CSV is
 /// fixed at compile time and any corruption is a build-time defect, not a
 /// recoverable runtime error.
-///
-/// [`wing_zone`]: crate::presets::j3cub::wing_zone
-/// [`AeroZone::with_post_stall_extension`]: avian_fdm::components::AeroZone::with_post_stall_extension
 pub fn usa35b() -> AirfoilData {
     const CSV: &str = include_str!("../assets/usa35b/usa35b_polars.csv");
     parse_foil_tools_csv(CSV)
         .expect("embedded USA-35B CSV must parse cleanly")
         .ncrit9
+}
+
+/// Aspect ratio of the full J3Cub wing: b^2 / S from the JSBSim reference values.
+pub fn wing_aspect_ratio() -> f32 {
+    let span = jsbsim::wing_span();
+    (span * span / jsbsim::wing_area()).get::<ratio>()
+}
+
+/// Name under which the J3Cub wing airfoil ([`usa35b_wing`]) is registered in
+/// the avian_fdm `AirfoilLibrary`. Wing zones from Blender refer to it in
+/// `AeroZone::airfoil_name`.
+pub const USA35B_WING_NAME: &str = "USA-35B";
+
+/// USA-35B with the post-stall extension for the J3Cub wing.
+///
+/// All wing zones use the aspect ratio of the full wing
+/// ([`wing_aspect_ratio`]), not the aspect ratio of one panel. The cuts between
+/// wing panels are not free edges, so the flow in deep stall sees one plate.
+/// The extension changes the coefficients only outside the range of the polar
+/// table (alpha < -20 deg or alpha > 25 deg).
+pub fn usa35b_wing() -> AirfoilData {
+    usa35b().with_post_stall(wing_aspect_ratio())
 }
 
 // ---------------------------------------------------------------------------
@@ -67,13 +88,51 @@ mod tests {
     /// Smoke-test that post-stall extension works on the real data.
     #[test]
     fn usa35b_with_post_stall_extends_to_pi() {
-        // Use a per-panel-ish AR; exact value doesn't matter for this smoke test.
-        let ar = 1.1_f32;
-        let foil = usa35b().with_post_stall(ar);
-        let cl_90 = foil.cl.evaluate(PI / 2.0, 1_000_000.0);
+        let viterna_cl_at_90_deg = avian_fdm::sourced!(
+            0.0,
+            "Viterna and Corrigan 1982, NASA CP-2230: CL = A1 * sin(2 * alpha) + A2 * cos(alpha)^2 / sin(alpha)"
+        );
+        let reynolds_number = 1_000_000.0;
+        let cl_tolerance = 0.2;
+
+        let cl_90 = usa35b_wing().cl.evaluate(PI / 2.0, reynolds_number);
         assert!(
-            cl_90.abs() < 0.2,
-            "CL at 90° after post-stall extension should be near 0, got {cl_90}"
+            (cl_90 - viterna_cl_at_90_deg).abs() < cl_tolerance,
+            "CL at 90 deg after post-stall extension should be near 0, got {cl_90}"
+        );
+    }
+
+    /// A wing zone with the AR of one panel (about 1.1) gets a CD at 90 deg that
+    /// is about 0.1 lower. The CD tolerance is much smaller, so the test finds it.
+    #[test]
+    fn usa35b_wing_uses_full_wing_aspect_ratio() {
+        let full_wing_ar = avian_fdm::sourced!(
+            6.96,
+            "JSBSim:J3Cub.xml: metrics/wingspan^2 / metrics/wingarea = 35.25^2 / 178.50, rounded"
+        );
+        let viterna_cd_max_at_zero_ar = avian_fdm::sourced!(
+            1.11,
+            "Viterna and Corrigan 1982, NASA CP-2230: CD_max = 1.11 + 0.018 * AR"
+        );
+        let viterna_cd_max_per_ar = avian_fdm::sourced!(
+            0.018,
+            "Viterna and Corrigan 1982, NASA CP-2230: CD_max = 1.11 + 0.018 * AR"
+        );
+        let reynolds_number = 1_000_000.0;
+        // `full_wing_ar` has two decimals.
+        let ar_tolerance = 0.01;
+        let cd_tolerance = 0.01;
+
+        let ar = wing_aspect_ratio();
+        assert!(
+            (ar - full_wing_ar).abs() < ar_tolerance,
+            "wing AR = {ar}, expected {full_wing_ar}"
+        );
+        let cd_90 = usa35b_wing().cd.evaluate(PI / 2.0, reynolds_number);
+        let expected = viterna_cd_max_at_zero_ar + viterna_cd_max_per_ar * ar;
+        assert!(
+            (cd_90 - expected).abs() < cd_tolerance,
+            "CD at 90 deg = {cd_90}, expected {expected}"
         );
     }
 }
