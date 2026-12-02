@@ -323,6 +323,275 @@ pub mod jsbsim {
     }
 }
 
+/// Aerodynamic tables of `J3Cub_Datcom_aero.xml`, the file that `J3Cub.xml`
+/// loads. JSBSim runs these values.
+///
+/// The tables give coefficients of the whole aircraft. The row variable is
+/// the angle of attack in degrees, and the column variable is the body speed
+/// `u` in ft/s. Use [`datcom::at`] to interpolate them.
+pub mod datcom {
+    use avian_fdm::sourced;
+    use uom::si::angle::{degree, radian};
+    use uom::si::f32::{Angle, Velocity};
+    use uom::si::velocity::foot_per_second;
+
+    /// A table over the angle of attack (rows, degrees) and the body speed
+    /// `u` (columns, ft/s). Values are row-major.
+    pub struct AlphaSpeedTable {
+        /// Row breakpoints: angle of attack (degrees).
+        pub alpha_deg: &'static [f32],
+        /// Values, `alpha_deg.len()` rows by `U_FPS.len()` columns.
+        pub values: &'static [f32],
+    }
+
+    /// Column breakpoints of all alpha-speed tables: body speed `u` (ft/s).
+    pub const U_FPS: [f32; 6] = sourced!(
+        [55.29, 72.75, 109.12, 145.49, 181.87, 218.24],
+        "JSBSim:J3Cub_Datcom_aero.xml: velocities/u-fps breakpoints"
+    );
+
+    const ALPHA_12: [f32; 12] = sourced!(
+        [-4.0, -2.0, -1.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0],
+        "JSBSim:J3Cub_Datcom_aero.xml: aero/alpha-deg breakpoints of CL_alpha and CD"
+    );
+
+    /// Lift coefficient (`aero/coefficient/CL_alpha`).
+    pub const CL: AlphaSpeedTable = AlphaSpeedTable {
+        alpha_deg: &ALPHA_12,
+        values: &sourced!(
+            [
+                0.103, 0.104, 0.106, 0.107, 0.108, 0.108, //
+                0.293, 0.296, 0.299, 0.302, 0.304, 0.306, //
+                0.390, 0.393, 0.398, 0.402, 0.405, 0.408, //
+                0.489, 0.494, 0.500, 0.505, 0.509, 0.512, //
+                0.694, 0.700, 0.709, 0.716, 0.722, 0.726, //
+                0.904, 0.911, 0.922, 0.931, 0.939, 0.945, //
+                1.116, 1.125, 1.138, 1.150, 1.160, 1.167, //
+                1.297, 1.304, 1.320, 1.339, 1.356, 1.366, //
+                1.446, 1.452, 1.470, 1.494, 1.516, 1.529, //
+                1.561, 1.566, 1.587, 1.617, 1.645, 1.660, //
+                1.639, 1.635, 1.657, 1.702, 1.736, 1.754, //
+                1.572, 1.550, 1.569, 1.628, 1.682, 1.707,
+            ],
+            "JSBSim:J3Cub_Datcom_aero.xml: Lift_alpha, CL_alpha"
+        ),
+    };
+
+    /// Drag coefficient (`aero/coefficient/CD`). It contains the induced drag.
+    pub const CD: AlphaSpeedTable = AlphaSpeedTable {
+        alpha_deg: &ALPHA_12,
+        values: &sourced!(
+            [
+                0.0230, 0.0210, 0.0200, 0.0180, 0.0180, 0.0170, //
+                0.0260, 0.0250, 0.0230, 0.0220, 0.0210, 0.0210, //
+                0.0280, 0.0270, 0.0260, 0.0250, 0.0240, 0.0240, //
+                0.0320, 0.0310, 0.0300, 0.0290, 0.0280, 0.0280, //
+                0.0430, 0.0420, 0.0410, 0.0410, 0.0400, 0.0400, //
+                0.0580, 0.0580, 0.0570, 0.0570, 0.0570, 0.0570, //
+                0.0780, 0.0780, 0.0780, 0.0780, 0.0780, 0.0780, //
+                0.0980, 0.0980, 0.0980, 0.0990, 0.1010, 0.1010, //
+                0.1170, 0.1170, 0.1170, 0.1200, 0.1220, 0.1230, //
+                0.1340, 0.1340, 0.1350, 0.1380, 0.1410, 0.1430, //
+                0.1480, 0.1450, 0.1470, 0.1520, 0.1560, 0.1580, //
+                0.1400, 0.1360, 0.1360, 0.1420, 0.1490, 0.1520,
+            ],
+            "JSBSim:J3Cub_Datcom_aero.xml: Drag_Alpha, CD"
+        ),
+    };
+
+    const ALPHA_10: [f32; 10] = sourced!(
+        [-4.0, -2.0, -1.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0],
+        "JSBSim:J3Cub_Datcom_aero.xml: aero/alpha-deg breakpoints of CM_alpha"
+    );
+
+    /// Pitching-moment coefficient about the CG (`aero/coefficient/CM_alpha`).
+    /// Despite its name, the table gives CM, not its slope.
+    pub const CM: AlphaSpeedTable = AlphaSpeedTable {
+        alpha_deg: &ALPHA_10,
+        values: &sourced!(
+            [
+                0.0230, 0.0239, 0.0251, 0.0259, 0.0266, 0.0274, //
+                0.0206, 0.0217, 0.0230, 0.0239, 0.0247, 0.0254, //
+                0.0188, 0.0199, 0.0213, 0.0222, 0.0230, 0.0237, //
+                0.0150, 0.0161, 0.0174, 0.0183, 0.0191, 0.0197, //
+                0.0015, 0.0026, 0.0040, 0.0050, 0.0058, 0.0063, //
+                -0.0154, -0.0143, -0.0129, -0.0118, -0.0109, -0.0104, //
+                -0.0360, -0.0350, -0.0336, -0.0323, -0.0313, -0.0309, //
+                -0.0641, -0.0635, -0.0621, -0.0603, -0.0587, -0.0581, //
+                -0.1006, -0.1004, -0.0991, -0.0968, -0.0947, -0.0941, //
+                -0.1458, -0.1461, -0.1450, -0.1423, -0.1400, -0.1395,
+            ],
+            "JSBSim:J3Cub_Datcom_aero.xml: Pitch_alpha, CM_alpha"
+        ),
+    };
+
+    const ALPHA_11: [f32; 11] = sourced!(
+        [-4.0, -2.0, -1.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0],
+        "JSBSim:J3Cub_Datcom_aero.xml: aero/alpha-deg breakpoints of CNb and Clb"
+    );
+
+    /// Yaw moment due to sideslip, per radian of sideslip (`aero/coefficient/CNb`).
+    pub const CN_BETA: AlphaSpeedTable = AlphaSpeedTable {
+        alpha_deg: &ALPHA_11,
+        values: &sourced!(
+            [
+                0.0193, 0.0182, 0.0166, 0.0155, 0.0146, 0.0139, //
+                0.0179, 0.0168, 0.0152, 0.0141, 0.0132, 0.0125, //
+                0.0168, 0.0158, 0.0142, 0.0130, 0.0121, 0.0114, //
+                0.0156, 0.0145, 0.0129, 0.0118, 0.0109, 0.0102, //
+                0.0124, 0.0113, 0.0096, 0.0085, 0.0076, 0.0069, //
+                0.0082, 0.0071, 0.0054, 0.0042, 0.0033, 0.0025, //
+                0.0030, 0.0019, 0.0002, -0.0011, -0.0020, -0.0028, //
+                -0.0028, -0.0039, -0.0057, -0.0070, -0.0081, -0.0089, //
+                -0.0089, -0.0100, -0.0118, -0.0133, -0.0145, -0.0153, //
+                -0.0151, -0.0162, -0.0181, -0.0197, -0.0210, -0.0219, //
+                -0.0209, -0.0219, -0.0238, -0.0258, -0.0273, -0.0283,
+            ],
+            "JSBSim:J3Cub_Datcom_aero.xml: Yaw_beta, CNb"
+        ),
+    };
+
+    /// Roll moment due to sideslip, per radian of sideslip (`aero/coefficient/Clb`).
+    pub const CL_BETA: AlphaSpeedTable = AlphaSpeedTable {
+        alpha_deg: &ALPHA_11,
+        values: &sourced!(
+            [
+                -0.0521, -0.0523, -0.0526, -0.0529, -0.0531, -0.0532, //
+                -0.0651, -0.0654, -0.0658, -0.0661, -0.0664, -0.0666, //
+                -0.0717, -0.0721, -0.0726, -0.0729, -0.0732, -0.0735, //
+                -0.0785, -0.0789, -0.0794, -0.0799, -0.0802, -0.0805, //
+                -0.0923, -0.0927, -0.0934, -0.0939, -0.0944, -0.0948, //
+                -0.1062, -0.1068, -0.1075, -0.1082, -0.1088, -0.1092, //
+                -0.1185, -0.1192, -0.1203, -0.1212, -0.1220, -0.1226, //
+                -0.1316, -0.1319, -0.1330, -0.1342, -0.1355, -0.1362, //
+                -0.1374, -0.1379, -0.1392, -0.1410, -0.1428, -0.1438, //
+                -0.1458, -0.1459, -0.1471, -0.1491, -0.1510, -0.1521, //
+                -0.1482, -0.1477, -0.1490, -0.1520, -0.1543, -0.1555,
+            ],
+            "JSBSim:J3Cub_Datcom_aero.xml: Roll_beta, Clb"
+        ),
+    };
+
+    /// Pitching moment due to elevator deflection: (deflection deg, CM).
+    /// Positive deflection is trailing edge down.
+    pub const CM_ELEVATOR: [(f32, f32); 9] = sourced!(
+        [
+            (-32.0, 0.3049),
+            (-20.0, 0.2512),
+            (-10.0, 0.1685),
+            (-5.0, 0.0843),
+            (0.0, -0.0002),
+            (5.0, -0.0843),
+            (10.0, -0.1685),
+            (20.0, -0.2512),
+            (27.0, -0.2767),
+        ],
+        "JSBSim:J3Cub_Datcom_aero.xml: Pitch_elevator, CMDe"
+    );
+
+    /// Roll moment due to ailerons: (differential deflection deg, Croll).
+    /// The differential deflection is right minus left.
+    pub const CL_AILERON: [(f32, f32); 8] = sourced!(
+        [
+            (-56.0, 0.09823),
+            (-42.0, 0.08842),
+            (-28.0, 0.06971),
+            (-14.0, 0.03551),
+            (14.0, -0.03551),
+            (28.0, -0.06971),
+            (42.0, -0.08842),
+            (56.0, -0.09823),
+        ],
+        "JSBSim:J3Cub_Datcom_aero.xml: Roll_aileron, ClAileron"
+    );
+
+    /// Pitch damping, per radian of the non-dimensional pitch rate q * c_bar / (2 * V):
+    /// (body speed `u` in ft/s, CM_q). The zone model makes its pitch damping
+    /// from the local angles of the zones. It has no CMadot (downwash lag).
+    pub const CM_Q: [(f32, f32); 6] = sourced!(
+        [
+            (55.29, -6.0460),
+            (72.75, -6.0950),
+            (109.12, -6.1590),
+            (145.49, -6.2020),
+            (181.87, -6.2450),
+            (218.24, -6.2920),
+        ],
+        "JSBSim:J3Cub_Datcom_aero.xml: Pitch_pitchrate, CMq"
+    );
+
+    /// CM_q at the body speed `u` (linear, clamped at the ends).
+    pub fn cm_q_at(u: Velocity) -> f32 {
+        let s = u
+            .get::<foot_per_second>()
+            .clamp(CM_Q[0].0, CM_Q[CM_Q.len() - 1].0);
+        let xs: Vec<f32> = CM_Q.iter().map(|p| p.0).collect();
+        interp(&xs, |i| CM_Q[i].1, s)
+    }
+
+    /// Yaw moment due to rudder deflection, per radian. JSBSim notes it as an estimate.
+    pub const CN_RUDDER_PER_RAD: f32 =
+        sourced!(-0.06, "JSBSim:J3Cub_Datcom_aero.xml: Yaw_rudder (estimate)");
+
+    /// Drag coefficient of the standard landing gear, referenced to the wing area.
+    pub const CD_GEAR: f32 = sourced!(0.0040, "JSBSim:J3Cub_Datcom_aero.xml: Drag_gear");
+
+    /// Elevator travel: (trailing edge up, trailing edge down).
+    pub fn elevator_travel() -> (Angle, Angle) {
+        (
+            Angle::new::<radian>(sourced!(
+                -0.51,
+                "JSBSim:Systems/Conventional Controls.xml: Elevator Control J3Cub, range min"
+            )),
+            Angle::new::<radian>(sourced!(
+                0.34,
+                "JSBSim:Systems/Conventional Controls.xml: Elevator Control J3Cub, range max"
+            )),
+        )
+    }
+
+    /// Travel of each aileron (symmetric).
+    pub fn aileron_travel() -> Angle {
+        Angle::new::<radian>(sourced!(
+            0.31,
+            "JSBSim:Systems/Conventional Controls.xml: Left/Right Aileron Control, range"
+        ))
+    }
+
+    /// Rudder travel (symmetric).
+    pub fn rudder_travel() -> Angle {
+        Angle::new::<radian>(sourced!(
+            0.52,
+            "JSBSim:Systems/Conventional Controls.xml: Rudder Control, range"
+        ))
+    }
+
+    fn interp(xs: &[f32], ys: impl Fn(usize) -> f32, x: f32) -> f32 {
+        let i = xs.partition_point(|&b| b < x).clamp(1, xs.len() - 1);
+        let t = (x - xs[i - 1]) / (xs[i] - xs[i - 1]);
+        ys(i - 1) + t * (ys(i) - ys(i - 1))
+    }
+
+    /// Value of `table` at the angle of attack `alpha` and the body speed `u`
+    /// (bilinear, linear extrapolation outside the breakpoints).
+    pub fn at(table: &AlphaSpeedTable, alpha: Angle, u: Velocity) -> f32 {
+        let a = alpha.get::<degree>();
+        let s = u.get::<foot_per_second>();
+        let cols = U_FPS.len();
+        let row = |r: usize| interp(&U_FPS, |c| table.values[r * cols + c], s);
+        interp(table.alpha_deg, row, a)
+    }
+
+    /// Value of a 1D deflection table at `deflection` (linear, clamped at the ends).
+    pub fn deflection_at(table: &[(f32, f32)], deflection: Angle) -> f32 {
+        let d = deflection
+            .get::<degree>()
+            .clamp(table[0].0, table[table.len() - 1].0);
+        let xs: Vec<f32> = table.iter().map(|p| p.0).collect();
+        interp(&xs, |i| table[i].1, d)
+    }
+}
+
 /// Reference wing data from <https://foil.tools/community/ref-piper-j3-cub>.
 pub mod foil_tools {
     use avian_fdm::sourced;
