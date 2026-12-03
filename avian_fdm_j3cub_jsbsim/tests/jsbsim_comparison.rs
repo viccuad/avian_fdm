@@ -44,6 +44,8 @@ use std::time::Duration;
 
 use avian3d::prelude::*;
 use avian_fdm::prelude::*;
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubMassLayout;
+use avian_fdm_j3cub_jsbsim::presets::j3cub_source::{jsbsim, StructuralLocation};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use common::{j3cub_app, load_j3cub};
@@ -127,14 +129,14 @@ impl Default for SampleCollector {
 #[derive(Resource)]
 struct StartTime(f64);
 
-/// Loads the glTF J3Cub with the start masses and starts the flight.
+/// Loads the glTF J3Cub with the `MatchJsbsim` mass layout and starts the flight.
 ///
 /// Match JSBSim initial conditions: ic/theta-rad = 0.0 (level), vt = 27 m/s.
 /// JSBSim does not pre-pitch - it starts level and converges to trim AoA within
 /// the first few steps. See tests/run_jsbsim.py for the reference conditions.
 /// `Quat::from_rotation_x(PI/2)` aligns the body frame (+Z down) with Bevy (+Y up).
 fn start_flight() -> (App, Entity) {
-    let mut app = j3cub_app(PHYSICS_DT);
+    let mut app = j3cub_app(PHYSICS_DT, J3CubMassLayout::MatchJsbsim);
     let initial_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let root = load_j3cub(
         &mut app,
@@ -538,6 +540,91 @@ fn jsbsim_regenerate_reference() {
     }
 
     println!("  ✓ Committed reference CSV matches fresh JSBSim run.");
+}
+
+// -- Mass properties verification ---------------------------------------------
+
+/// The `MatchJsbsim` mass layout of the glTF J3Cub agrees with the mass, CG,
+/// and inertia of the JSBSim run (`jsbsim::loaded()`, from
+/// `tests/probe_jsbsim_mass.py`).
+///
+/// Tolerances: mass +-1%, CG x +-1% of c_bar, Ixx, Iyy, Izz +-6%. CG z has a known
+/// residual of about 3.6 cm (the zone hulls put the mass higher than JSBSim);
+/// its tolerance is 4 cm.
+#[test]
+fn j3cub_inertia_comparison() {
+    use common::mass_properties;
+    use uom::si::length::meter;
+    use uom::si::mass::kilogram;
+    use uom::si::moment_of_inertia::kilogram_square_meter;
+
+    let mut app = j3cub_app(1.0 / 60.0, J3CubMassLayout::MatchJsbsim);
+    app.insert_resource(Gravity::ZERO);
+    let root = load_j3cub(&mut app, Transform::default());
+    let p = mass_properties(&app, root);
+
+    let loaded = jsbsim::loaded();
+    let mass = loaded.mass.get::<kilogram>();
+    let cg = loaded
+        .cg
+        .body_offset_from_m(StructuralLocation::inches(0.0, 0.0, 0.0));
+    let inertia = Vec3::new(
+        loaded.inertia.ixx.get::<kilogram_square_meter>(),
+        loaded.inertia.iyy.get::<kilogram_square_meter>(),
+        loaded.inertia.izz.get::<kilogram_square_meter>(),
+    );
+    let mac = jsbsim::chord().get::<meter>();
+    let ratio = p.inertia_kg_m2 / inertia;
+
+    println!("\n-- J3 Cub mass properties, MatchJsbsim (body frame) ----------");
+    println!(
+        "  {:>12} {:>12} {:>12} {:>8}",
+        "", "avian_fdm", "JSBSim", "Ratio"
+    );
+    println!(
+        "  {:>12} {:12.1} {:12.1} {:8.3}",
+        "Mass (kg)",
+        p.mass_kg,
+        mass,
+        p.mass_kg / mass
+    );
+    println!("  {:>12} {:12.4} {:12.4}", "CG x (m)", p.cg_body_m.x, cg.x);
+    println!("  {:>12} {:12.4} {:12.4}", "CG z (m)", p.cg_body_m.z, cg.z);
+    println!(
+        "  {:>12} {:12.1} {:12.1} {:8.3}",
+        "Ixx (kg*m2)", p.inertia_kg_m2.x, inertia.x, ratio.x
+    );
+    println!(
+        "  {:>12} {:12.1} {:12.1} {:8.3}",
+        "Iyy (kg*m2)", p.inertia_kg_m2.y, inertia.y, ratio.y
+    );
+    println!(
+        "  {:>12} {:12.1} {:12.1} {:8.3}",
+        "Izz (kg*m2)", p.inertia_kg_m2.z, inertia.z, ratio.z
+    );
+    println!("--------------------------------------------------------------");
+
+    assert!(
+        (p.mass_kg / mass - 1.0).abs() < 0.01,
+        "mass {:.1} kg",
+        p.mass_kg
+    );
+    assert!(
+        (p.cg_body_m.x - cg.x).abs() < 0.01 * mac,
+        "CG x {:.4} m (JSBSim {:.4} m)",
+        p.cg_body_m.x,
+        cg.x
+    );
+    assert!(p.cg_body_m.y.abs() < 1e-3, "CG y {:.4} m", p.cg_body_m.y);
+    assert!(
+        (p.cg_body_m.z - cg.z).abs() < 0.04,
+        "CG z {:.4} m (JSBSim {:.4} m)",
+        p.cg_body_m.z,
+        cg.z
+    );
+    for (axis, r) in [("Ixx", ratio.x), ("Iyy", ratio.y), ("Izz", ratio.z)] {
+        assert!((r - 1.0).abs() < 0.06, "{axis} ratio {r:.3}");
+    }
 }
 
 /// Verify the startup validation system detects a deliberately broken zone.

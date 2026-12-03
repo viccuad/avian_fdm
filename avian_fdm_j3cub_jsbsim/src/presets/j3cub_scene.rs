@@ -18,7 +18,7 @@
 //! | Mass-only zone | [`J3CubHullCollider`] on its mesh. |
 //!
 //! The Blender objects carry no mass. [`J3CubPlugin`] finds the mass of each
-//! zone by its name ([`j3cub::zone_start_mass_kg`]).
+//! zone by its name in [`j3cub::ZONE_MASSES`].
 //!
 //! The origin of each zone object is the point where its force acts (for a
 //! wing section, the quarter-chord point).
@@ -123,7 +123,9 @@ pub enum J3CubZoneKind {
 ///
 /// The zone must be a direct child of the [`J3CubAircraft`] root. Its local
 /// `Transform` is in the avian_fdm body frame, with the origin at the origin of
-/// the JSBSim structural frame (the wing leading edge).
+/// the JSBSim structural frame (the wing leading edge). The zone coefficients
+/// are calibrated for the zone set of `assets/j3cub_fdm.glb` (see
+/// [`super::j3cub`]).
 #[derive(Component, Reflect, Default, Clone, Copy, Debug)]
 #[reflect(Component, Default)]
 pub struct J3CubZone {
@@ -133,6 +135,23 @@ pub struct J3CubZone {
     pub area_m2: f32,
     /// Reference chord of the zone (m). The engine and the main gear ignore it.
     pub chord_m: f32,
+}
+
+/// The set of zone masses that the J3Cub uses ([`j3cub::ZONE_MASSES`]). Change
+/// this resource to swap the layout at run time. Avian then calculates the
+/// mass properties again.
+#[derive(Resource, Reflect, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[reflect(Resource, Default)]
+pub enum J3CubMassLayout {
+    /// Zone masses in the typical ranges of a restored J-3. The total mass
+    /// and the CG agree with JSBSim. The inertia is larger than the JSBSim
+    /// estimate.
+    #[default]
+    Realistic,
+    /// Zone masses that agree with the JSBSim mass, CG, and inertia. The
+    /// JSBSim inertia is an estimate. To agree with it, the tail and the aft
+    /// fuselage are lighter than on a real J-3. Use it to compare with JSBSim.
+    MatchJsbsim,
 }
 
 /// Adds the avian_fdm components to entities with [`J3CubAircraft`] and
@@ -177,6 +196,8 @@ impl Plugin for J3CubPlugin {
             .register_type::<J3CubZone>()
             .register_type::<J3CubZoneKind>()
             .register_type::<J3CubHullCollider>()
+            .register_type::<J3CubMassLayout>()
+            .init_resource::<J3CubMassLayout>()
             .init_resource::<AirfoilLibrary>()
             .register_airfoil(USA35B_WING_NAME, usa35b_wing())
             .add_systems(
@@ -185,7 +206,7 @@ impl Plugin for J3CubPlugin {
                     insert_aircraft_components,
                     insert_zone_components,
                     insert_hull_colliders,
-                    insert_zone_masses,
+                    apply_mass_layout,
                 )
                     .before(resolve_airfoil_names),
             )
@@ -193,20 +214,25 @@ impl Plugin for J3CubPlugin {
     }
 }
 
-/// Inserts the Avian `Mass` on new zone hulls. The mass comes from
-/// [`j3cub::zone_start_mass_kg`], by the name of the hull entity (the glTF
-/// mesh entity has the name of its node).
-fn insert_zone_masses(
+/// Inserts the Avian `Mass` of the selected layout on new zone hulls, and on
+/// all zone hulls when the layout changes. The mass comes from
+/// [`j3cub::ZONE_MASSES`], by the name of the hull entity (the glTF mesh entity
+/// has the name of its node).
+fn apply_mass_layout(
     mut commands: Commands,
-    hulls: Query<(Entity, Option<&Name>), Added<J3CubHullCollider>>,
+    layout: Res<J3CubMassLayout>,
+    hulls: Query<(Entity, Option<&Name>, Ref<J3CubHullCollider>)>,
 ) {
-    for (entity, name) in &hulls {
-        match name.and_then(|name| j3cub::zone_start_mass_kg(name.as_str())) {
-            Some(kg) => {
-                commands.entity(entity).insert(Mass(kg));
+    for (entity, name, hull) in &hulls {
+        if !(layout.is_changed() || hull.is_added()) {
+            continue;
+        }
+        match name.and_then(|name| j3cub::zone_masses(name.as_str())) {
+            Some(mass) => {
+                commands.entity(entity).insert(Mass(mass.kg(*layout)));
             }
             None => warn_once!(
-                "J3CubHullCollider {:?} has no zone in mass_budget::ZONES. Avian uses its density mass.",
+                "J3CubHullCollider {:?} has no entry in j3cub::ZONE_MASSES. Avian uses its density mass.",
                 name.map(Name::as_str)
             ),
         }

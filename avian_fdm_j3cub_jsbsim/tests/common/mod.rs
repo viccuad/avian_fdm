@@ -7,7 +7,7 @@ use std::time::Duration;
 use avian3d::prelude::*;
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubMassLayout, J3CubPlugin, J3CubReady};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
@@ -18,7 +18,7 @@ pub const AERO_ZONES: usize = 17;
 
 /// Headless app with physics, avian_fdm, and `J3CubPlugin`. `J3CubPlugin`
 /// adds the asset, image, mesh, scene, glTF, and Skein plugins.
-pub fn j3cub_app(dt_s: f64) -> App {
+pub fn j3cub_app(dt_s: f64, layout: J3CubMassLayout) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -27,6 +27,7 @@ pub fn j3cub_app(dt_s: f64) -> App {
         AircraftFdmPlugin::default(),
         J3CubPlugin,
     ))
+    .insert_resource(layout)
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         dt_s,
     )));
@@ -96,5 +97,129 @@ pub fn mass_properties(app: &App, root: Entity) -> MassProperties {
         mass_kg: mass,
         cg_body_m: com,
         inertia_kg_m2: Vec3::new(tensor.x_axis.x, tensor.y_axis.y, tensor.z_axis.z),
+    }
+}
+
+/// Datcom targets for the whole zone model.
+pub mod datcom_targets {
+    use avian_fdm_j3cub_jsbsim::presets::j3cub_source::datcom;
+    use uom::si::angle::{degree, radian};
+    use uom::si::f32::{Angle, Velocity};
+    use uom::si::velocity::meter_per_second;
+
+    fn at(table: &datcom::AlphaSpeedTable, alpha_deg: f32, speed: f32) -> f32 {
+        let u = Velocity::new::<meter_per_second>(speed * alpha_deg.to_radians().cos());
+        datcom::at(table, Angle::new::<degree>(alpha_deg), u)
+    }
+
+    pub fn cl(alpha_deg: f32, speed: f32) -> f32 {
+        at(&datcom::CL, alpha_deg, speed)
+    }
+
+    pub fn cd(alpha_deg: f32, speed: f32) -> f32 {
+        at(&datcom::CD, alpha_deg, speed)
+    }
+
+    pub fn cm(alpha_deg: f32, speed: f32) -> f32 {
+        at(&datcom::CM, alpha_deg, speed)
+    }
+
+    /// Datcom angle of attack (degrees) where the Datcom CL equals `cl`.
+    pub fn alpha_at_cl(cl: f32, speed: f32) -> f32 {
+        let (mut lo, mut hi) = (-4.0_f32, 12.0_f32);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if self::cl(mid, speed) < cl {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// Datcom CD at the lift coefficient `cl` (the Datcom drag polar).
+    pub fn cd_at_cl(cl: f32, speed: f32) -> f32 {
+        cd(alpha_at_cl(cl, speed), speed)
+    }
+
+    /// Datcom CM at the lift coefficient `cl`.
+    pub fn cm_at_cl(cl: f32, speed: f32) -> f32 {
+        cm(alpha_at_cl(cl, speed), speed)
+    }
+
+    /// Datcom CM_q per radian of q * c_bar / (2 * V).
+    pub fn cm_q(alpha_deg: f32, speed: f32) -> f32 {
+        let u = Velocity::new::<meter_per_second>(speed * alpha_deg.to_radians().cos());
+        datcom::cm_q_at(u)
+    }
+
+    /// Cn per radian of sideslip.
+    pub fn cn_beta(alpha_deg: f32, speed: f32) -> f32 {
+        at(&datcom::CN_BETA, alpha_deg, speed)
+    }
+
+    /// Croll per radian of sideslip.
+    pub fn croll_beta(alpha_deg: f32, speed: f32) -> f32 {
+        at(&datcom::CL_BETA, alpha_deg, speed)
+    }
+
+    /// Least-squares slope through the origin of (input, value) points.
+    fn slope(points: &[(f32, f32)]) -> f32 {
+        let num: f32 = points.iter().map(|(u, v)| u * v).sum();
+        let den: f32 = points.iter().map(|(u, _)| u * u).sum();
+        num / den
+    }
+
+    /// CM per unit of avian_fdm elevator input (+1 = full nose up).
+    ///
+    /// JSBSim maps the input -1 (stick back) to the travel minimum (trailing
+    /// edge up) and +1 to the maximum. avian_fdm uses +1 for nose up. The value
+    /// is the least-squares slope through the origin over the Datcom table
+    /// points inside the travel and the two travel ends.
+    pub fn cm_per_elevator_input() -> f32 {
+        let (up, down) = datcom::elevator_travel();
+        let (up, down) = (up.get::<degree>(), down.get::<degree>());
+        let to_input = |d: f32| if d < 0.0 { d / up } else { -d / down };
+        let mut points: Vec<(f32, f32)> = datcom::CM_ELEVATOR
+            .iter()
+            .filter(|(d, _)| *d > up && *d < down)
+            .map(|&(d, cm)| (to_input(d), cm))
+            .collect();
+        for end in [up, down] {
+            let cm = datcom::deflection_at(&datcom::CM_ELEVATOR, Angle::new::<degree>(end));
+            points.push((to_input(end), cm));
+        }
+        slope(&points)
+    }
+
+    /// Croll per unit of avian_fdm aileron input (+1 = full roll right).
+    ///
+    /// JSBSim deflects the left aileron by +travel * input and the right
+    /// aileron by -travel * input. The Datcom table uses the differential
+    /// deflection (right - left).
+    pub fn croll_per_aileron_input() -> f32 {
+        let travel = datcom::aileron_travel().get::<degree>();
+        let full = -2.0 * travel;
+        let to_input = |d: f32| d / full;
+        let mut points: Vec<(f32, f32)> = datcom::CL_AILERON
+            .iter()
+            .filter(|(d, _)| d.abs() < 2.0 * travel)
+            .map(|&(d, cl)| (to_input(d), cl))
+            .collect();
+        for end in [full, -full] {
+            let cl = datcom::deflection_at(&datcom::CL_AILERON, Angle::new::<degree>(end));
+            points.push((to_input(end), cl));
+        }
+        slope(&points)
+    }
+
+    /// Cn per unit of avian_fdm rudder input (+1 = full nose right).
+    ///
+    /// In the JSBSim file, a positive rudder angle moves the tail to the right
+    /// (`Side_rudder` > 0) and the nose to the left (`Cn_dr` < 0). Thus, a
+    /// nose-right input is a negative rudder angle: Cn = Cn_dr * (-travel).
+    pub fn cn_per_rudder_input() -> f32 {
+        datcom::CN_RUDDER_PER_RAD * -datcom::rudder_travel().get::<radian>()
     }
 }
