@@ -27,6 +27,9 @@ avian3d = { version = "0.8", default-features = false, features = ["3d"] }
 bevy_ecs = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false }
 bevy_transform = { version = "0.20", default-features = false }
+# Source data keeps its source units (lb, in, ft^2, slug*ft^2). The crate converts
+# to the SI f32 values of avian_fdm only where it calls avian_fdm.
+uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
 
 [dev-dependencies]
 bevy = { version = "0.20", features = [
