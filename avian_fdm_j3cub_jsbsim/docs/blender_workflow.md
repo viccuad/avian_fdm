@@ -210,7 +210,8 @@ Lessons:
 2. Compare the maximum errors (altitude, TAS, and AoA) with the values before your change.
 
 The test flies the glTF J3Cub with the `MatchJsbsim` layout. It compares a powered and a glide run
-of 60 s with the JSBSim reference. The sample times start at `J3CubReady`.
+of 60 s with the JSBSim reference. The sample times start at `J3CubReady`. The glide test fails if
+its AoA error is more than 1 deg. The powered test only prints its errors.
 
 ## After a shape change
 
