@@ -10,8 +10,8 @@
 //!
 //! The app is headless. Stop it with Ctrl+C.
 //!
-//! The Blender objects carry `J3CubAircraft`, `J3CubZone`, and
-//! `J3CubHullCollider`. They carry no mass. `J3CubPlugin` adds the avian_fdm
+//! The Blender objects carry `J3CubAircraft`, `J3CubZone`, `J3CubHullCollider`,
+//! and `J3CubCapsuleCollider`. They carry no mass. `J3CubPlugin` adds the avian_fdm
 //! components and the zone masses from Rust. The scripts in `assets/blender/`
 //! write these components.
 

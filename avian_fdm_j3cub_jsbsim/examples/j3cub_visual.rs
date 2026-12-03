@@ -34,7 +34,7 @@
 use avian3d::prelude::{AngularVelocity, LinearVelocity, PhysicsPlugins, Rotation};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubPlugin, J3CubReady};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady, J3CubZoneCollider};
 use bevy::dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridPlugin, InfiniteGridSettings};
 use bevy::input::gamepad::{Gamepad, GamepadAxis};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -389,13 +389,13 @@ fn orbit_camera(
     cam.look_at(focus, Vec3::Y);
 }
 
-/// Shows or hides the zone hull meshes and the collider gizmos when **C** is pressed.
+/// Shows or hides the zone meshes and the collider gizmos when **C** is pressed.
 ///
 /// The [`ShowColliders`] resource is provided by [`AircraftFdmDebugPlugin`].
 fn toggle_colliders(
     keys: Res<ButtonInput<KeyCode>>,
     mut show: ResMut<ShowColliders>,
-    mut hulls: Query<&mut Visibility, With<J3CubHullCollider>>,
+    mut hulls: Query<&mut Visibility, J3CubZoneCollider>,
 ) {
     if keys.just_pressed(KeyCode::KeyC) {
         show.0 = !show.0;

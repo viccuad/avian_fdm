@@ -8,9 +8,10 @@ registry loaded (run the `skein_registry` example, then fetch the registry):
 
 The script deletes and rebuilds the collections FDM_J3Cub, FDM_J3Cub_Payload,
 and FDM_Reference. The zones carry only their shape and the Skein components
-J3CubAircraft, J3CubZone, and J3CubHullCollider. The zone masses are in Rust
-(`j3cub::ZONE_MASSES`). After a shape change, run this script, export the
-glTF file (`export_glb`), and run the mass and Datcom calibrations.
+J3CubAircraft, J3CubZone, J3CubHullCollider, and J3CubCapsuleCollider. The zone
+masses are in Rust (`j3cub::ZONE_MASSES`). After a shape change, run this
+script, export the glTF file (`export_glb`), and run the mass and Datcom
+calibrations.
 
 To make J3Cub_fdm.blend again from nothing, use `link_visual` in a new, saved
 file before `build`. The procedure is in docs/blender_workflow.md, section
@@ -52,12 +53,21 @@ FALSE_SPAR_X_M = 1.20  # the wing chord in front of the aileron
 # The forward fuselage zone covers the cabin below the window sill: floor, seats,
 # lower longerons, and instruments. The roof tubes and the windows are light.
 FWD_FUSELAGE_TOP_Z_M = -0.30
+# The pilot capsule goes from the shoulders to the lap of a seated adult on the
+# rear seat. Estimates from the rear seat in J3Cub.blend (cushion top z -0.873,
+# back up to z -0.54) and the rear rudder pedals (x 0.25, z -1.05). The capsule
+# centre is near the centre of mass of a seated person, and the capsule stays
+# above the cabin floor (z -1.14).
+PILOT_SHOULDER_M = (1.07, 0.0, -0.29)
+PILOT_LAP_M = (0.63, 0.0, -0.93)
+PILOT_RADIUS_M = 0.17
 
 ROOT_NAME = "J3Cub_FDM"
 SKEIN = "bl_ext.bevyskein_dev.bevy_skein"
 TP_AIRCRAFT = "avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubAircraft"
 TP_ZONE = "avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubZone"
 TP_HULL = "avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubHullCollider"
+TP_CAPSULE = "avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubCapsuleCollider"
 
 # -- Frames --------------------------------------------------------------------
 
@@ -201,7 +211,8 @@ class Zone:
     """One zone, defined in Blender world coordinates."""
 
     def __init__(self, name, origin, points, rotation=None, kind=None,
-                 area_m2=0.0, chord_m=0.0, collection="FDM_J3Cub", mirror=False):
+                 area_m2=0.0, chord_m=0.0, collection="FDM_J3Cub", mirror=False,
+                 collider="hull"):
         self.name = name
         self.origin = Vector(origin)
         self.points = [Vector(p) for p in points]
@@ -211,6 +222,7 @@ class Zone:
         self.chord_m = chord_m
         self.collection = collection
         self.mirror = mirror
+        self.collider = collider
 
     def mirrored(self):
         flip = lambda p: Vector((p.x, -p.y, p.z))
@@ -218,7 +230,7 @@ class Zone:
         return Zone(self.name[:-2] + "_R", flip(self.origin),
                     [flip(p) for p in self.points],
                     mirror_quaternion(self.rotation), kind, self.area_m2,
-                    self.chord_m, self.collection)
+                    self.chord_m, self.collection, collider=self.collider)
 
     def build(self, root):
         origin_b = to_body(self.origin)
@@ -238,8 +250,36 @@ class Zone:
                 "area_m2": self.area_m2,
                 "chord_m": self.chord_m,
             })
-        skein_set(obj.data, TP_HULL, {})
+        skein_set(obj.data, TP_CAPSULE if self.collider == "capsule" else TP_HULL, {})
         return obj
+
+
+def capsule_zone(name, a, b, radius, collection, segments=16, rings=4):
+    """A zone with a capsule from the tip `a` to the tip `b` (Blender world points).
+
+    The zone origin is the capsule centre, and the local Y axis of the zone is
+    the capsule axis, as for `Collider::capsule`. Rust fits the capsule to the
+    bounds of the mesh (J3CubCapsuleCollider). The mesh has vertices at the
+    full radius on the local X and Z axes, so the bounds give the exact radius.
+    """
+    a, b = Vector(a), Vector(b)
+    axis_body = to_body(b) - to_body(a)
+    half_length = axis_body.length / 2 - radius
+    rotation = Vector((0.0, 1.0, 0.0)).rotation_difference(axis_body.normalized())
+    local = []
+    for sign in (-1, 1):
+        for i in range(rings):
+            phi = (math.pi / 2) * i / rings
+            ring = radius * math.cos(phi)
+            y = sign * (half_length + radius * math.sin(phi))
+            for k in range(segments):
+                t = 2 * math.pi * k / segments
+                local.append(Vector((ring * math.cos(t), y, ring * math.sin(t))))
+        local.append(Vector((0.0, sign * (half_length + radius), 0.0)))
+    origin = (a + b) / 2
+    origin_b = to_body(origin)
+    points = [to_body(origin_b + rotation @ p) for p in local]
+    return Zone(name, origin, points, rotation, collection=collection, collider="capsule")
 
 
 def wing_zones():
@@ -376,9 +416,8 @@ def body_zones():
     tail_wheel = Vector((5.23, 0.0, -0.73))
     zones.append(Zone("FDM_TailWheel", tail_wheel, cylinder(tail_wheel, "y", 0.09, 0.06)))
 
-    pilot = jsbsim_in(34.00, 0.00, -34.24)
-    zones.append(Zone("FDM_Pilot", pilot, box(*pilot, 0.60, 0.45, 0.90),
-                      collection="FDM_J3Cub_Payload"))
+    zones.append(capsule_zone("FDM_Pilot", PILOT_SHOULDER_M, PILOT_LAP_M, PILOT_RADIUS_M,
+                              collection="FDM_J3Cub_Payload"))
     fuel = jsbsim_in(-17.51, 0.00, -27.09)
     zones.append(Zone("FDM_Fuel", fuel, box(*fuel, 0.35, 0.54, 0.15),
                       collection="FDM_J3Cub_Payload"))

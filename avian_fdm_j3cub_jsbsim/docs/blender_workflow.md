@@ -27,7 +27,8 @@ of their fields are tables (`Vec`) that Skein cannot edit, and the masses and co
 calibrated in Rust. Thus:
 
 1. Blender carries only the zone shape (the collider mesh) and the small `J3Cub*` marker
-   components: `J3CubAircraft`, `J3CubZone { kind, area_m2, chord_m }`, and `J3CubHullCollider`.
+   components: `J3CubAircraft`, `J3CubZone { kind, area_m2, chord_m }`, `J3CubHullCollider`, and
+   `J3CubCapsuleCollider`.
 2. `J3CubPlugin` inserts the core avian_fdm components, the masses (`j3cub::ZONE_MASSES`), and the
    coefficients from Rust.
 3. The core components do not reflect `Default`. Skein needs `ReflectDefault` to insert a
@@ -113,6 +114,9 @@ so you can run it again at any time.
 - Do not use `str.replace("_R", "_L")` for mirror names: it also changes "FDM_Rudder".
 - The visual meshes are not exactly symmetric. The hulls add the mirrored points, so that the CG
   stays on the centre line.
+- Most zones are convex hulls (`J3CubHullCollider`). The pilot is a capsule from the shoulders to
+  the lap (`J3CubCapsuleCollider`). Rust fits `Collider::capsule` to the bounds of its mesh, so
+  build the capsule mesh along the local Y axis, centred on the zone origin.
 
 ## Phase 4: Export and load
 
@@ -139,7 +143,8 @@ velocity in an observer of `J3CubReady`.
 
 1. Give each component group a typical mass in `j3cub_source::mass_budget`, in lb.
 2. Split the groups over the zones in `mass_budget::ZONES`. Add the JSBSim pointmasses (pilot,
-   fuel, wheels) to their zones.
+   fuel, wheels) to their zones. `J3CubPlugin` puts the centre of mass of these zones on the JSBSim
+   location, so their shape is only a collision shape.
 3. Run the calibration:
 
    ```sh
