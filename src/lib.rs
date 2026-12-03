@@ -60,6 +60,7 @@
 //!
 //! use avian_fdm::prelude::*;
 //! use avian_fdm_j3cub_jsbsim::presets::j3cub;
+//! use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady};
 //! use avian3d::prelude::{LinearVelocity, PhysicsPlugins};
 //! use bevy::prelude::*;
 //!
@@ -68,19 +69,28 @@
 //!         .add_plugins(DefaultPlugins)
 //!         .add_plugins(PhysicsPlugins::default())
 //!         .add_plugins(AircraftFdmPlugin::default())
+//!         .add_plugins(J3CubPlugin)
 //!         .add_systems(Startup, spawn)
+//!         .add_observer(start)
 //!         .run();
 //! }
 //!
-//! fn spawn(mut commands: Commands) {
+//! fn spawn(mut commands: Commands, asset_server: Res<AssetServer>) {
 //!     // Turn body Z (down) to world -Y. Refer to "World frame" below.
 //!     let level = Quat::from_rotation_x(FRAC_PI_2);
-//!     let root = j3cub::spawn(
+//!     j3cub::spawn(
 //!         &mut commands,
+//!         &asset_server,
 //!         Transform::from_xyz(0.0, 300.0, 0.0).with_rotation(level),
 //!     );
+//! }
+//!
+//! // The zone set loads asynchronously from the embedded glTF file.
+//! fn start(ready: On<J3CubReady>, mut commands: Commands) {
 //!     // The default velocity is zero. Start at cruise airspeed.
-//!     commands.entity(root).insert(LinearVelocity(Vec3::new(27.0, 0.0, 0.0)));
+//!     commands
+//!         .entity(ready.entity)
+//!         .insert(LinearVelocity(Vec3::new(27.0, 0.0, 0.0)));
 //! }
 //! ```
 //!

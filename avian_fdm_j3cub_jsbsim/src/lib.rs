@@ -11,5 +11,6 @@ pub mod airfoils;
 
 pub mod presets {
     pub mod j3cub;
+    pub mod j3cub_scene;
     pub mod j3cub_source;
 }
