@@ -60,7 +60,11 @@ const EMBEDDED_PATH: &str = "avian_fdm_j3cub_jsbsim/j3cub_fdm.glb";
 /// `Transform` is its world transform. Set the start velocity and the controls
 /// in an observer:
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use avian3d::prelude::LinearVelocity;
+/// # use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::J3CubReady;
+/// # use bevy::prelude::*;
+/// # let mut app = App::new();
 /// app.add_observer(|ready: On<J3CubReady>, mut commands: Commands| {
 ///     commands.entity(ready.entity).insert(LinearVelocity(Vec3::new(27.0, 0.0, 0.0)));
 /// });
