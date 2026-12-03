@@ -30,7 +30,7 @@ mod common;
 
 use avian3d::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubMassLayout};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubMassLayout, J3CubZoneCollider};
 use avian_fdm_j3cub_jsbsim::presets::j3cub_source::mass_budget::{self, ZoneComposition};
 use avian_fdm_j3cub_jsbsim::presets::j3cub_source::{jsbsim, StructuralLocation};
 use bevy::math::DMat3;
@@ -60,22 +60,26 @@ fn weights(layout: J3CubMassLayout) -> Row {
 }
 
 /// The row of each zone for a unit mass, by zone name, from the Avian
-/// collider mass properties (unit density) and the collider transform
-/// relative to the aircraft root.
+/// collider mass properties (unit density), the `CenterOfMass` override of the
+/// pointmass zones, and the collider transform relative to the aircraft root.
 fn unit_rows() -> Vec<(String, Row)> {
     let mut app = j3cub_app(1.0 / 60.0, J3CubMassLayout::MatchJsbsim);
     app.insert_resource(Gravity::ZERO);
     load_j3cub(&mut app, Transform::default());
     let world = app.world_mut();
-    let mut query = world.query_filtered::<
-        (&Name, &ColliderMassProperties, &ColliderTransform),
-        With<J3CubHullCollider>,
-    >();
+    let mut query = world.query_filtered::<(
+        &Name,
+        &ColliderMassProperties,
+        &ColliderTransform,
+        Option<&CenterOfMass>,
+    ), J3CubZoneCollider>();
     query
         .iter(world)
-        .map(|(name, props, transform)| {
+        .map(|(name, props, transform, center_of_mass)| {
             let props = **props;
-            let c = (transform.translation + transform.rotation * props.center_of_mass).as_dvec3();
+            // A pointmass zone has its centre of mass at the JSBSim location.
+            let local_center = center_of_mass.map_or(props.center_of_mass, |c| c.0);
+            let c = (transform.translation + transform.rotation * local_center).as_dvec3();
             let r = Mat3::from_quat(transform.rotation * props.local_inertial_frame).as_dmat3();
             let i = r
                 * DMat3::from_diagonal(props.principal_angular_inertia.as_dvec3())

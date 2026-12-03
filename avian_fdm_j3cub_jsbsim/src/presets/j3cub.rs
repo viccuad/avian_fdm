@@ -122,41 +122,41 @@ pub fn spawn(commands: &mut Commands, asset_server: &AssetServer, transform: Tra
 
 /// H-stab lift curve slope (per radian of local angle of attack).
 pub const HSTAB_CL_ALPHA: f32 = sourced!(
-    5.3715,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom CM_q at 27 m/s"
+    5.3720,
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom CM_q at 27 m/s"
 );
 
 /// H-stab lift coefficient at zero local angle of attack (tail incidence and camber).
 pub const HSTAB_CL_0: f32 = sourced!(
-    -0.5106,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom CM at the trim CL, 27 m/s"
+    -0.5104,
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom CM at the trim CL, 27 m/s"
 );
 
 /// Elevator lift coefficient at full nose-up input. Negative: a nose-up input
 /// makes a downward tail force.
 pub const ELEVATOR_CL_FULL: f32 = sourced!(
     -1.3867,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom CM_de over the elevator travel"
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom CM_de over the elevator travel"
 );
 
 /// Aileron lift coefficient of the left aileron at full roll-right input.
 pub const AILERON_CL_FULL: f32 = sourced!(
     0.5074,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom Croll due to the ailerons over the aileron travel"
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom Croll due to the ailerons over the aileron travel"
 );
 
 /// Fin side-force slope (per radian of sideslip). Negative: positive sideslip
 /// (wind from the right) makes a leftward force at the tail.
 pub const VFIN_CY_BETA: f32 = sourced!(
     -1.8424,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom Cn_beta at 27 m/s"
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom Cn_beta at 27 m/s"
 );
 
 /// Rudder side-force coefficient at full nose-right input. Negative: the
 /// tail force is to the left.
 pub const RUDDER_CY_FULL: f32 = sourced!(
     -1.4370,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom Cn_dr * rudder travel"
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom Cn_dr * rudder travel"
 );
 
 /// Fuselage drag coefficient, referenced to the frontal area of the fuselage zone.
@@ -166,7 +166,7 @@ pub const RUDDER_CY_FULL: f32 = sourced!(
 /// distribution gives both the induced angle and the induced drag.
 pub const FUSELAGE_CD: f32 = sourced!(
     0.0688,
-    "Calibration: tests/datcom_calibration.rs, 2026-12-01; Datcom drag polar at 27 m/s"
+    "Calibration: tests/datcom_calibration.rs, 2026-12-03; Datcom drag polar at 27 m/s"
 );
 
 /// Drag coefficient of one gear part that carries `share` of the JSBSim gear drag.
@@ -336,30 +336,30 @@ const fn zone_mass(zone: &'static str, realistic_kg: f32, jsbsim_kg: f32) -> Zon
 /// the JSBSim wheels. The pilot and fuel zones have the JSBSim masses.
 pub const ZONE_MASSES: [ZoneMass; 22] = sourced!(
     [
-        zone_mass("FDM_Engine", 109.7694, 78.9420),
-        zone_mass("FDM_Fuselage_Fwd", 106.7757, 169.6385),
-        zone_mass("FDM_Fuselage_Aft", 28.8322, 9.8755),
-        zone_mass("FDM_Wing1_L", 13.0275, 11.1842),
-        zone_mass("FDM_Wing1_R", 13.0275, 11.1842),
-        zone_mass("FDM_Wing2_L", 9.5882, 8.0821),
-        zone_mass("FDM_Wing2_R", 9.5882, 8.0821),
-        zone_mass("FDM_Wing3_L", 9.6924, 7.4264),
-        zone_mass("FDM_Wing3_R", 9.6924, 7.4264),
-        zone_mass("FDM_Wing4_L", 3.0370, 3.3855),
-        zone_mass("FDM_Wing4_R", 3.0370, 3.3855),
-        zone_mass("FDM_Aileron_L", 2.4249, 3.2766),
-        zone_mass("FDM_Aileron_R", 2.4249, 3.2766),
-        zone_mass("FDM_HStab", 3.8569, 2.8184),
-        zone_mass("FDM_Elevator", 2.6701, 2.2547),
-        zone_mass("FDM_VFin", 1.4834, 1.8415),
-        zone_mass("FDM_Rudder", 2.1954, 2.0648),
-        zone_mass("FDM_Gear_L", 11.9592, 10.3319),
-        zone_mass("FDM_Gear_R", 11.9592, 10.3319),
-        zone_mass("FDM_TailWheel", 0.9777, 1.4699),
+        zone_mass("FDM_Engine", 109.7694, 79.0259),
+        zone_mass("FDM_Fuselage_Fwd", 106.7757, 169.4502),
+        zone_mass("FDM_Fuselage_Aft", 28.8318, 9.8246),
+        zone_mass("FDM_Wing1_L", 13.0275, 10.9923),
+        zone_mass("FDM_Wing1_R", 13.0275, 10.9923),
+        zone_mass("FDM_Wing2_L", 9.5882, 8.0400),
+        zone_mass("FDM_Wing2_R", 9.5882, 8.0400),
+        zone_mass("FDM_Wing3_L", 9.6924, 7.4751),
+        zone_mass("FDM_Wing3_R", 9.6924, 7.4751),
+        zone_mass("FDM_Wing4_L", 3.0374, 3.4067),
+        zone_mass("FDM_Wing4_R", 3.0374, 3.4067),
+        zone_mass("FDM_Aileron_L", 2.4249, 3.2744),
+        zone_mass("FDM_Aileron_R", 2.4249, 3.2744),
+        zone_mass("FDM_HStab", 3.8569, 2.8652),
+        zone_mass("FDM_Elevator", 2.6701, 2.2884),
+        zone_mass("FDM_VFin", 1.4834, 1.8537),
+        zone_mass("FDM_Rudder", 2.1954, 2.0969),
+        zone_mass("FDM_Gear_L", 11.9592, 10.5997),
+        zone_mass("FDM_Gear_R", 11.9592, 10.5997),
+        zone_mass("FDM_TailWheel", 0.9777, 1.4800),
         zone_mass("FDM_Pilot", 81.6466, 81.6466),
         zone_mass("FDM_Fuel", 29.4835, 29.4835),
     ],
-    "Calibration: tests/mass_calibration.rs, 2026-12-01; JSBSim loaded mass, CG, and inertia"
+    "Calibration: tests/mass_calibration.rs, 2026-12-03; JSBSim loaded mass, CG, and inertia"
 );
 
 /// The masses of the zone `name`, or `None` if the zone is not in [`ZONE_MASSES`].

@@ -1,7 +1,7 @@
 //! J-3 Cub simulation with real-time force visualisation.
 //!
-//! Opens a 3D window showing the J-3 Cub zone set (the hull meshes from Blender)
-//! and the aerodynamic force arrows.
+//! Opens a 3D window showing the J-3 Cub zone set (the zone meshes from Blender,
+//! translucent) and the aerodynamic force arrows.
 //! The in-app legend is generated at startup from the live [`FdmGizmos`] config,
 //! so each label is rendered in its actual gizmo colour. Disabled channels (`None`)
 //! are automatically omitted from the legend.
@@ -34,7 +34,7 @@
 use avian3d::prelude::{AngularVelocity, LinearVelocity, PhysicsPlugins, Rotation};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubPlugin, J3CubReady};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady, J3CubZoneCollider};
 use bevy::dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridPlugin, InfiniteGridSettings};
 use bevy::input::gamepad::{Gamepad, GamepadAxis};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -78,6 +78,7 @@ fn main() {
                 handle_input,
                 restart_aircraft,
                 orbit_camera,
+                make_zones_translucent,
                 toggle_colliders,
                 update_hud,
                 update_controls_overlay,
@@ -389,13 +390,38 @@ fn orbit_camera(
     cam.look_at(focus, Vec3::Y);
 }
 
-/// Shows or hides the zone hull meshes and the collider gizmos when **C** is pressed.
+/// Makes the zone meshes translucent, so that the zones inside other zones (for
+/// example the pilot capsule and the fuel tank in the fuselage) stay visible.
+fn make_zones_translucent(
+    mut commands: Commands,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut material: Local<Option<Handle<StandardMaterial>>>,
+    zones: Query<Entity, (J3CubZoneCollider, Added<Mesh3d>)>,
+) {
+    // Low enough to see a zone through the two walls of the zone around it.
+    let zone_alpha = 0.3;
+
+    for entity in &zones {
+        let material = material
+            .get_or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::WHITE.with_alpha(zone_alpha),
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                })
+            })
+            .clone();
+        commands.entity(entity).insert(MeshMaterial3d(material));
+    }
+}
+
+/// Shows or hides the zone meshes and the collider gizmos when **C** is pressed.
 ///
 /// The [`ShowColliders`] resource is provided by [`AircraftFdmDebugPlugin`].
 fn toggle_colliders(
     keys: Res<ButtonInput<KeyCode>>,
     mut show: ResMut<ShowColliders>,
-    mut hulls: Query<&mut Visibility, With<J3CubHullCollider>>,
+    mut hulls: Query<&mut Visibility, J3CubZoneCollider>,
 ) {
     if keys.just_pressed(KeyCode::KeyC) {
         show.0 = !show.0;

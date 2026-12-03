@@ -6,11 +6,12 @@
 
 mod common;
 
+use avian3d::math::ToF32Precision;
 use avian3d::prelude::*;
 use avian_fdm::components::{AeroZone, AircraftGeometry};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubHullCollider, J3CubMassLayout, J3CubZone};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubMassLayout, J3CubZone, J3CubZoneCollider};
 use avian_fdm_j3cub_jsbsim::presets::j3cub_source::{jsbsim, StructuralLocation};
 use bevy::prelude::*;
 use common::{j3cub_app, load_j3cub, mass_properties, MassProperties, AERO_ZONES, ZONES};
@@ -86,20 +87,23 @@ fn gltf_zone_set_loads_and_matches_jsbsim_mass() {
     let markers = world.query::<&J3CubZone>().iter(world).count();
     assert_eq!(markers, AERO_ZONES + 1);
 
-    // Each zone hull has exactly one mass entry, and each entry has a hull.
-    let mut hull_names: Vec<String> = world
-        .query_filtered::<&Name, With<J3CubHullCollider>>()
+    // Each zone collider has exactly one mass entry, and each entry has a collider.
+    let mut collider_names: Vec<String> = world
+        .query_filtered::<&Name, J3CubZoneCollider>()
         .iter(world)
         .map(|n| n.to_string())
         .collect();
-    hull_names.sort();
+    collider_names.sort();
     let mut table_names: Vec<String> = j3cub::ZONE_MASSES
         .iter()
         .map(|m| m.zone.to_string())
         .collect();
     table_names.sort();
-    assert_eq!(hull_names.len(), ZONES);
-    assert_eq!(hull_names, table_names, "zone hulls vs j3cub::ZONE_MASSES");
+    assert_eq!(collider_names.len(), ZONES);
+    assert_eq!(
+        collider_names, table_names,
+        "zone colliders vs j3cub::ZONE_MASSES"
+    );
     for left in j3cub::ZONE_MASSES.iter().filter(|m| m.zone.ends_with("_L")) {
         let right_name = format!("{}_R", left.zone.trim_end_matches("_L"));
         let right = j3cub::zone_masses(&right_name).expect("right zone");
@@ -135,6 +139,39 @@ fn gltf_zone_set_loads_and_matches_jsbsim_mass() {
     assert!(
         (left.translation.y + right.translation.y).abs() < 1e-5,
         "mirror"
+    );
+
+    // The pilot is a capsule, and it stays above the cabin floor.
+    let cabin_floor_body_z_m = avian_fdm::sourced!(
+        1.14,
+        "Measured in J3Cub.blend: fuselage_interior floor at z -1.14 m (Blender frame, body z = -Blender z)"
+    );
+    let mut colliders = world.query::<(&Name, &Collider, &ColliderTransform, &CenterOfMass)>();
+    let (_, pilot, pilot_transform, pilot_center) = colliders
+        .iter(world)
+        .find(|(name, ..)| name.as_str() == "FDM_Pilot")
+        .expect("FDM_Pilot collider");
+    let capsule = pilot.shape().as_capsule().expect("FDM_Pilot is a capsule");
+    let lowest_z = [capsule.segment.a, capsule.segment.b]
+        .map(|end| (pilot_transform.translation.f32() + pilot_transform.rotation * end.f32()).z)
+        .into_iter()
+        .fold(f32::MIN, f32::max)
+        + capsule.radius.f32();
+    assert!(
+        lowest_z < cabin_floor_body_z_m,
+        "pilot capsule bottom at body z {lowest_z}, floor at {cabin_floor_body_z_m}"
+    );
+
+    // The pilot mass acts at the JSBSim pilot pointmass, not at the capsule centre.
+    let center_tolerance_m = 1.0e-4;
+    let pilot_center_body =
+        pilot_transform.translation.f32() + pilot_transform.rotation * pilot_center.0;
+    let jsbsim_pilot = jsbsim::pilot()
+        .location
+        .body_offset_from_m(StructuralLocation::inches(0.0, 0.0, 0.0));
+    assert!(
+        pilot_center_body.distance(jsbsim_pilot) < center_tolerance_m,
+        "pilot centre of mass {pilot_center_body} vs JSBSim {jsbsim_pilot}"
     );
 
     let target_mass = jsbsim::loaded().mass.get::<kilogram>();

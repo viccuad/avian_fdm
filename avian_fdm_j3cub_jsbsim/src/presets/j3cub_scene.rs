@@ -15,7 +15,7 @@
 //! |---|---|
 //! | Root empty | [`J3CubAircraft`] |
 //! | Aerodynamic zone or engine | [`J3CubZone`] on the object. [`J3CubHullCollider`] on its mesh. |
-//! | Mass-only zone | [`J3CubHullCollider`] on its mesh. |
+//! | Mass-only zone | [`J3CubHullCollider`] or [`J3CubCapsuleCollider`] on its mesh. |
 //!
 //! The Blender objects carry no mass. [`J3CubPlugin`] finds the mass of each
 //! zone by its name in [`j3cub::ZONE_MASSES`].
@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use avian3d::math::ToRealPrecision;
-use avian3d::prelude::{Collider, Mass};
+use avian3d::prelude::{CenterOfMass, Collider, Mass};
 use bevy_app::prelude::*;
 use bevy_asset::io::embedded::EmbeddedAssetRegistry;
 use bevy_asset::{AssetPlugin, Assets};
@@ -45,6 +45,7 @@ use avian_fdm::airfoil::{resolve_airfoil_names, AirfoilLibrary, RegisterAirfoil}
 use avian_fdm::components::{AeroZone, ControlSurfaceRole, EngineZone};
 
 use super::j3cub;
+use super::j3cub_source::{mass_budget, StructuralLocation};
 use crate::airfoils::{usa35b_wing, USA35B_WING_NAME};
 
 /// Asset path of the J3Cub zone set that Blender exports. [`J3CubPlugin`]
@@ -84,6 +85,20 @@ struct J3CubLoading;
 #[derive(Component, Reflect, Default, Clone, Copy, Debug)]
 #[reflect(Component, Default)]
 pub struct J3CubHullCollider;
+
+/// Makes the collider of this mesh entity a capsule ([`Collider::capsule`],
+/// the shape of the Bevy `Capsule3d`).
+///
+/// The capsule axis is the local Y axis of the mesh, and the capsule centre is
+/// the mesh origin. The radius and the length come from the bounds of the mesh
+/// vertices. Thus, Blender keeps the shape, and the marker has no fields.
+#[derive(Component, Reflect, Default, Clone, Copy, Debug)]
+#[reflect(Component, Default)]
+pub struct J3CubCapsuleCollider;
+
+/// Query filter for the zone colliders of a J3Cub: the mesh entities with
+/// [`J3CubHullCollider`] or [`J3CubCapsuleCollider`].
+pub type J3CubZoneCollider = Or<(With<J3CubHullCollider>, With<J3CubCapsuleCollider>)>;
 
 /// Marks the root of a J3Cub. [`J3CubPlugin`] adds the root components
 /// (rigid body, reference geometry, induced drag, and the FDM state).
@@ -196,6 +211,7 @@ impl Plugin for J3CubPlugin {
             .register_type::<J3CubZone>()
             .register_type::<J3CubZoneKind>()
             .register_type::<J3CubHullCollider>()
+            .register_type::<J3CubCapsuleCollider>()
             .register_type::<J3CubMassLayout>()
             .init_resource::<J3CubMassLayout>()
             .init_resource::<AirfoilLibrary>()
@@ -206,6 +222,7 @@ impl Plugin for J3CubPlugin {
                     insert_aircraft_components,
                     insert_zone_components,
                     insert_hull_colliders,
+                    insert_capsule_colliders,
                     apply_mass_layout,
                 )
                     .before(resolve_airfoil_names),
@@ -214,27 +231,93 @@ impl Plugin for J3CubPlugin {
     }
 }
 
-/// Inserts the Avian `Mass` of the selected layout on new zone hulls, and on
-/// all zone hulls when the layout changes. The mass comes from
-/// [`j3cub::ZONE_MASSES`], by the name of the hull entity (the glTF mesh entity
-/// has the name of its node).
+/// Inserts the Avian `Mass` of the selected layout on new zone colliders, and
+/// on all zone colliders when the layout changes. The mass comes from
+/// [`j3cub::ZONE_MASSES`], by the name of the collider entity (the glTF mesh
+/// entity has the name of its node).
+///
+/// A zone that carries a JSBSim pointmass (pilot, fuel, or wheel) also gets a
+/// `CenterOfMass` at the JSBSim location. Then the shape of the zone is only
+/// the collision shape, and the mass model is the JSBSim mass model.
+#[allow(clippy::type_complexity)]
 fn apply_mass_layout(
     mut commands: Commands,
     layout: Res<J3CubMassLayout>,
-    hulls: Query<(Entity, Option<&Name>, Ref<J3CubHullCollider>)>,
+    colliders: Query<(Entity, Option<&Name>), J3CubZoneCollider>,
+    added: Query<(), Or<(Added<J3CubHullCollider>, Added<J3CubCapsuleCollider>)>>,
+    transforms: Query<&Transform>,
+    parents: Query<&ChildOf>,
+    roots: Query<(), With<J3CubAircraft>>,
 ) {
-    for (entity, name, hull) in &hulls {
-        if !(layout.is_changed() || hull.is_added()) {
+    for (entity, name) in &colliders {
+        let is_new = added.contains(entity);
+        if !(layout.is_changed() || is_new) {
             continue;
         }
-        match name.and_then(|name| j3cub::zone_masses(name.as_str())) {
+        let name = name.map(Name::as_str);
+        match name.and_then(j3cub::zone_masses) {
             Some(mass) => {
                 commands.entity(entity).insert(Mass(mass.kg(*layout)));
             }
             None => warn_once!(
-                "J3CubHullCollider {:?} has no entry in j3cub::ZONE_MASSES. Avian uses its density mass.",
-                name.map(Name::as_str)
+                "Zone collider {:?} has no entry in j3cub::ZONE_MASSES. Avian uses its density mass.",
+                name
             ),
+        }
+        let point_mass = name
+            .filter(|_| is_new)
+            .and_then(mass_budget::zone_composition)
+            .and_then(|zone| zone.point_mass);
+        if let Some(point_mass) = point_mass {
+            let body_point = point_mass
+                .point_mass()
+                .location
+                .body_offset_from_m(StructuralLocation::inches(0.0, 0.0, 0.0));
+            match pose_in_aircraft(entity, &transforms, &parents, &roots) {
+                Some(pose) => {
+                    let local = pose.compute_affine().inverse().transform_point3(body_point);
+                    commands.entity(entity).insert(CenterOfMass(local));
+                }
+                None => warn_once!(
+                    "Zone collider {:?} is not below a J3CubAircraft. Avian uses the centre of its shape.",
+                    name
+                ),
+            }
+        }
+    }
+}
+
+/// The pose of `entity` relative to its [`J3CubAircraft`] root (the body
+/// frame), or `None` if no ancestor is a J3Cub root.
+fn pose_in_aircraft(
+    entity: Entity,
+    transforms: &Query<&Transform>,
+    parents: &Query<&ChildOf>,
+    roots: &Query<(), With<J3CubAircraft>>,
+) -> Option<Transform> {
+    let mut pose = transforms.get(entity).copied().unwrap_or_default();
+    let mut current = entity;
+    loop {
+        let parent = parents.get(current).ok()?.parent();
+        if roots.contains(parent) {
+            return Some(pose);
+        }
+        pose = transforms.get(parent).copied().unwrap_or_default() * pose;
+        current = parent;
+    }
+}
+
+/// The vertex positions of a zone mesh, or `None` (with a warning) if the mesh
+/// has no `Float32x3` positions.
+fn zone_mesh_positions<'a>(mesh: &'a Mesh, name: Option<&Name>) -> Option<&'a [[f32; 3]]> {
+    match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(positions)) => Some(positions),
+        _ => {
+            warn_once!(
+                "Zone collider {:?}: the mesh has no Float32x3 positions.",
+                name.map(Name::as_str)
+            );
+            None
         }
     }
 }
@@ -255,13 +338,7 @@ fn insert_hull_colliders(
         let Some(mesh) = meshes.get(&mesh3d.0) else {
             continue;
         };
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            warn_once!(
-                "J3CubHullCollider {:?}: the mesh has no Float32x3 positions.",
-                name.map(Name::as_str)
-            );
+        let Some(positions) = zone_mesh_positions(mesh, name) else {
             continue;
         };
         let points: Vec<_> = positions
@@ -277,6 +354,52 @@ fn insert_hull_colliders(
                 name.map(Name::as_str)
             ),
         }
+    }
+}
+
+/// Inserts the capsule collider when the mesh asset is loaded. Apps without
+/// meshes have no `Assets<Mesh>`. Then the system does nothing.
+#[allow(clippy::type_complexity)]
+fn insert_capsule_colliders(
+    mut commands: Commands,
+    meshes: Option<Res<Assets<Mesh>>>,
+    capsules: Query<
+        (Entity, &Mesh3d, Option<&Name>),
+        (With<J3CubCapsuleCollider>, Without<Collider>),
+    >,
+) {
+    // The glTF export stores the positions in f32. A larger offset means that
+    // the mesh in Blender is not centred on its origin.
+    let centre_tolerance_m = 1.0e-3;
+
+    let Some(meshes) = meshes else {
+        return;
+    };
+    for (entity, mesh3d, name) in &capsules {
+        let Some(mesh) = meshes.get(&mesh3d.0) else {
+            continue;
+        };
+        let Some(positions) = zone_mesh_positions(mesh, name) else {
+            continue;
+        };
+        let (min, max) = positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| {
+                (min.min(p), max.max(p))
+            });
+        let half_extents = (max - min) * 0.5;
+        if ((max + min) * 0.5).length() > centre_tolerance_m {
+            warn_once!(
+                "J3CubCapsuleCollider {:?}: the mesh is not centred on its origin.",
+                name.map(Name::as_str)
+            );
+        }
+        let radius = half_extents.x.max(half_extents.z);
+        let length = (2.0 * (half_extents.y - radius)).max(0.0);
+        commands
+            .entity(entity)
+            .insert(Collider::capsule(radius, length));
     }
 }
 
@@ -307,7 +430,7 @@ fn finish_loading(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     scene_roots: Query<(), With<WorldAssetRoot>>,
-    hulls: Query<Has<Collider>, With<J3CubHullCollider>>,
+    colliders: Query<Has<Collider>, J3CubZoneCollider>,
     zones: Query<(Option<&AeroZone>, Has<EngineZone>), With<J3CubZone>>,
 ) {
     for (root, global, loading) in &roots {
@@ -316,11 +439,11 @@ fn finish_loading(
         if loading.is_added() {
             continue;
         }
-        let mut hull_count = 0;
+        let mut collider_count = 0;
         let mut ready = true;
         for entity in children.iter_descendants(root) {
-            if let Ok(has_collider) = hulls.get(entity) {
-                hull_count += 1;
+            if let Ok(has_collider) = colliders.get(entity) {
+                collider_count += 1;
                 ready &= has_collider;
             }
             if let Ok((aero, engine)) = zones.get(entity) {
@@ -331,7 +454,7 @@ fn finish_loading(
                     });
             }
         }
-        if !ready || hull_count == 0 {
+        if !ready || collider_count == 0 {
             continue;
         }
         let scene_root = parents
