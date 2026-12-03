@@ -1,7 +1,7 @@
 //! J-3 Cub simulation with real-time force visualisation.
 //!
-//! Opens a 3D window showing the J-3 Cub zone set (the hull meshes from Blender)
-//! and the aerodynamic force arrows.
+//! Opens a 3D window showing the J-3 Cub zone set (the zone meshes from Blender,
+//! translucent) and the aerodynamic force arrows.
 //! The in-app legend is generated at startup from the live [`FdmGizmos`] config,
 //! so each label is rendered in its actual gizmo colour. Disabled channels (`None`)
 //! are automatically omitted from the legend.
@@ -78,6 +78,7 @@ fn main() {
                 handle_input,
                 restart_aircraft,
                 orbit_camera,
+                make_zones_translucent,
                 toggle_colliders,
                 update_hud,
                 update_controls_overlay,
@@ -387,6 +388,31 @@ fn orbit_camera(
     let focus = ac.translation;
     cam.translation = focus + offset;
     cam.look_at(focus, Vec3::Y);
+}
+
+/// Makes the zone meshes translucent, so that the zones inside other zones (for
+/// example the pilot capsule and the fuel tank in the fuselage) stay visible.
+fn make_zones_translucent(
+    mut commands: Commands,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut material: Local<Option<Handle<StandardMaterial>>>,
+    zones: Query<Entity, (J3CubZoneCollider, Added<Mesh3d>)>,
+) {
+    // Low enough to see a zone through the two walls of the zone around it.
+    let zone_alpha = 0.3;
+
+    for entity in &zones {
+        let material = material
+            .get_or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::WHITE.with_alpha(zone_alpha),
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                })
+            })
+            .clone();
+        commands.entity(entity).insert(MeshMaterial3d(material));
+    }
 }
 
 /// Shows or hides the zone meshes and the collider gizmos when **C** is pressed.
