@@ -23,8 +23,10 @@ Extraction of the preset and creation of the zone set was aided by LLM.
 ## Validation
 
 Pre-recorded JSBSim reference trajectories (60 s powered flight, 60 s glide) are committed
-as CSV fixtures. The test suite runs `avian_fdm` under the same initial conditions and checks
-altitude, airspeed, and angle-of-attack against the reference data.
+as CSV fixtures. The test suite runs `avian_fdm` under the same initial conditions and compares
+altitude, airspeed, and angle-of-attack with the reference data. Both tests fail if the
+angle-of-attack error is more than 1 deg. The powered test fails today, because the engine thrust
+and the propwash are not calibrated. Thus, `make jsbsim` ignores its result.
 
 To regenerate the fixtures you need JSBSim and the
 [wlbragg/J3Cub](https://github.com/wlbragg/J3Cub) aircraft repo:
