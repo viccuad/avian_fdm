@@ -56,12 +56,12 @@ pub struct AeroZone {
     /// Contribution of this zone to CL (lift coefficient).
     ///
     /// Always present. Default: [`AeroCoeff::Placeholder`], so a zone without
-    /// data gives a warning.
+    /// data reports [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient).
     pub cl: AeroCoeff,
     /// Contribution of this zone to CD (drag coefficient).
     ///
     /// Always present. Default: [`AeroCoeff::Placeholder`], so a zone without
-    /// data gives a warning.
+    /// data reports [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient).
     pub cd: AeroCoeff,
     /// Contribution of this zone to CY (side-force coefficient).
     ///
@@ -196,15 +196,7 @@ impl AeroZone {
     /// [`AeroCoeff::validate`] for the checks on each coefficient.
     pub fn validate(&self, zone_name: &str) -> Vec<String> {
         let mut problems = Vec::new();
-        let fields: &[(&str, &AeroCoeff)] = &[
-            ("cl", &self.cl),
-            ("cd", &self.cd),
-            ("cy", &self.cy),
-            ("cm", &self.cm),
-            ("croll", &self.croll),
-            ("cn", &self.cn),
-        ];
-        for (field, coeff) in fields {
+        for (field, coeff) in self.coefficients() {
             let label = format!("{zone_name}.{field}");
             problems.extend(coeff.validate(&label));
         }
@@ -221,6 +213,27 @@ impl AeroZone {
             ));
         }
         problems
+    }
+
+    /// The six coefficient fields with their names.
+    fn coefficients(&self) -> [(&'static str, &AeroCoeff); 6] {
+        [
+            ("cl", &self.cl),
+            ("cd", &self.cd),
+            ("cy", &self.cy),
+            ("cm", &self.cm),
+            ("croll", &self.croll),
+            ("cn", &self.cn),
+        ]
+    }
+
+    /// The names of the coefficient fields that are [`AeroCoeff::Placeholder`].
+    pub(crate) fn placeholder_fields(&self) -> Vec<String> {
+        self.coefficients()
+            .into_iter()
+            .filter(|(_, coeff)| coeff.is_placeholder())
+            .map(|(field, _)| field.to_string())
+            .collect()
     }
 }
 

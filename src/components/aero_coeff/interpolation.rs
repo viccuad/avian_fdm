@@ -1,6 +1,6 @@
 //! [`AeroCoeff::evaluate`], bilinear interpolation, and clamp helper functions.
 
-use bevy_log::{warn, warn_once};
+use bevy_log::warn_once;
 
 use crate::math::lerp_1d;
 
@@ -68,7 +68,9 @@ impl AeroCoeff {
     ///
     /// The result for each variant:
     /// - [`AeroCoeff::Absent`]: returns `0.0` with no warning (does not apply, by design).
-    /// - [`AeroCoeff::Placeholder`]: emits `warn_once!` and returns `0.0`.
+    /// - [`AeroCoeff::Placeholder`]: returns `0.0` with no log message.
+    ///   [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient)
+    ///   reports it once for each zone.
     /// - [`AeroCoeff::Scalar`]: returns the constant. It ignores both inputs.
     /// - [`AeroCoeff::Table1D`]: linear interpolation on `angle_rad`. It ignores `re`.
     ///   If the angle is out of range, it clamps to the first or last
@@ -78,24 +80,18 @@ impl AeroCoeff {
     ///   emits a `warn_once!`.
     ///
     /// It never panics in release builds. For a degenerate table (no
-    /// breakpoints), it emits a `warn!` and returns `0.0`.
+    /// breakpoints), it returns `0.0` with no log message.
+    /// [`FdmError::InvalidAeroZone`](crate::error::FdmError::InvalidAeroZone)
+    /// reports such a table.
     pub fn evaluate(&self, angle_rad: f32, re: f32) -> f32 {
         match self {
-            AeroCoeff::Absent => 0.0,
-            AeroCoeff::Placeholder => {
-                warn_once!(
-                    "AeroCoeff::Placeholder evaluated: this coefficient has no data yet. \
-                     Replace with Scalar, Table1D, or Table2D."
-                );
-                0.0
-            }
+            AeroCoeff::Absent | AeroCoeff::Placeholder => 0.0,
             AeroCoeff::Scalar(v) => *v,
             AeroCoeff::Table1D {
                 breakpoints,
                 values,
             } => {
                 if breakpoints.is_empty() {
-                    warn!("AeroCoeff::Table1D has empty breakpoints; returning 0.0");
                     return 0.0;
                 }
                 let angle_rad = clamp_with_warn(
@@ -108,7 +104,6 @@ impl AeroCoeff {
             }
             AeroCoeff::Table2D { rows, cols, data } => {
                 if rows.is_empty() || cols.is_empty() {
-                    warn!("AeroCoeff::Table2D has empty rows or cols; returning 0.0");
                     return 0.0;
                 }
                 let angle_rad = clamp_with_warn(

@@ -85,32 +85,30 @@ pub enum AircraftFdmSystems {
 ///     .run();
 /// ```
 ///
-/// # Startup validation
+/// # Setup checks
 ///
-/// In debug builds, a `PostStartup` system runs [`validate_aero_zones`] on each
-/// [`AeroZone`](crate::components::AeroZone) entity. It also runs
-/// [`validate_rigid_bodies`] on each aircraft root entity. The systems log a
-/// warning for each table structure error (unsorted breakpoints, dimension
-/// mismatches, NaN or Inf values). To disable these checks, set
-/// `AircraftFdmPlugin { validate_on_startup: false }`.
+/// In all builds, systems in `Last` report each problem of the setup as an
+/// [`FdmError`]:
 ///
-/// In all builds, a `Last` system reports [`FdmError::ZoneWithoutTransform`]
-/// for each new `AeroZone` or `EngineZone` without a `Transform`. The FDM skips
-/// such a zone. Insert the `Transform` in the same frame as the zone.
-pub struct AircraftFdmPlugin {
-    /// Runs [`validate_aero_zones`] and [`validate_rigid_bodies`] in
-    /// `PostStartup`. Default: `true` in debug builds, `false` in release
-    /// builds.
-    pub validate_on_startup: bool,
-}
-
-impl Default for AircraftFdmPlugin {
-    fn default() -> Self {
-        Self {
-            validate_on_startup: cfg!(debug_assertions),
-        }
-    }
-}
+/// - [`FdmError::ZoneWithoutTransform`] for each new `AeroZone` or
+///   `EngineZone` without a `Transform`. The FDM skips such a zone.
+/// - [`FdmError::RootNotDynamic`] for each new aircraft root without
+///   `RigidBody::Dynamic`.
+/// - [`FdmError::InvalidAeroZone`] for an `AeroZone` with a table structure
+///   error (unsorted breakpoints, dimension mismatches, NaN or Inf values) or a
+///   negative size.
+/// - [`FdmError::PlaceholderCoefficient`] for an `AeroZone` with a `Placeholder`
+///   coefficient.
+///
+/// The checks of an `AeroZone` run again when game code changes the zone, for
+/// example a flap coefficient. A system in `PreUpdate` reports
+/// [`FdmError::UnknownAirfoil`].
+///
+/// A check runs in the frame of the spawn. Insert the `Transform` and the
+/// `RigidBody` in the same frame as the zone and the root.
+#[derive(Default)]
+#[non_exhaustive]
+pub struct AircraftFdmPlugin {}
 
 impl Plugin for AircraftFdmPlugin {
     fn build(&self, app: &mut App) {
@@ -149,11 +147,14 @@ impl Plugin for AircraftFdmPlugin {
             .add_systems(PreUpdate, resolve_airfoil_names);
 
         register_fdm_systems(app);
-        app.add_systems(Last, report_zones_without_transform);
-
-        if self.validate_on_startup {
-            app.add_systems(PostStartup, (validate_rigid_bodies, validate_aero_zones));
-        }
+        app.add_systems(
+            Last,
+            (
+                report_zones_without_transform,
+                report_invalid_roots,
+                report_invalid_aero_zones,
+            ),
+        );
     }
 }
 
@@ -234,53 +235,52 @@ fn register_fdm_systems(app: &mut App) {
     );
 }
 
-/// Startup validation system. It logs a warning for each
-/// [`crate::components::AircraftGeometry`] root entity that does not have
+/// Reports [`FdmError::RootNotDynamic`] for each new aircraft root without
 /// `RigidBody::Dynamic`.
 ///
-/// A `RigidBody::Static` or `RigidBody::Kinematic` root entity ignores all
-/// forces without a warning. Thus, the aerodynamic forces cannot move the
-/// aircraft.
-///
-/// [`AircraftFdmPlugin`] adds this system automatically when
-/// `validate_on_startup` is `true` (the default in debug builds).
-pub fn validate_rigid_bodies(
-    query: Query<(Entity, &avian3d::prelude::RigidBody), With<crate::components::AircraftGeometry>>,
+/// A `RigidBody::Static` or `RigidBody::Kinematic` root ignores all forces, so
+/// the aerodynamic forces cannot move the aircraft. It runs in `Last`, after
+/// all commands of the frame.
+fn report_invalid_roots(
+    mut commands: Commands,
+    roots: Query<
+        (Entity, &avian3d::prelude::RigidBody),
+        Added<crate::components::AircraftGeometry>,
+    >,
 ) {
-    for (entity, rb) in &query {
-        if !rb.is_dynamic() {
-            warn!(
-                "Entity {entity} has AircraftGeometry but RigidBody is not Dynamic. \
-                 Aerodynamic forces will be ignored by Avian. \
-                 Set RigidBody::Dynamic on the aircraft root entity."
-            );
+    for (entity, body) in &roots {
+        if !body.is_dynamic() {
+            commands.queue(ReportFdmError(FdmError::RootNotDynamic { entity }));
         }
     }
 }
 
-/// Startup validation system. It examines each [`crate::components::AeroZone`]
-/// for table structure errors and negative dimensions.
+/// Reports [`FdmError::InvalidAeroZone`] and
+/// [`FdmError::PlaceholderCoefficient`] for each new or changed `AeroZone`.
 ///
-/// It runs in `PostStartup`, after all `Startup` systems spawn their entities.
-/// It logs a `warn!` for each problem that it finds. It does not panic. The
-/// aircraft continues to run, but a broken table gives incorrect forces.
-///
-/// [`AircraftFdmPlugin`] adds this system automatically when
-/// `validate_on_startup` is `true` (the default in debug builds).
-pub fn validate_aero_zones(query: Query<(Entity, &crate::components::AeroZone)>) {
-    let mut total_problems = 0;
-    for (entity, zone) in &query {
-        let label = format!("Entity {entity}");
-        let problems = zone.validate(&label);
-        for p in &problems {
-            warn!("AeroZone validation: {p}");
+/// `Changed` includes `Added`. The system runs after `resolve_airfoil_names`
+/// (`PreUpdate`), so a zone with a registered airfoil has no `Placeholder`
+/// field. It runs again when game code changes a coefficient. It reports all
+/// structure problems of one zone as one error, and all `Placeholder` fields
+/// of one zone as one error.
+fn report_invalid_aero_zones(
+    mut commands: Commands,
+    zones: Query<(Entity, &crate::components::AeroZone), Changed<crate::components::AeroZone>>,
+) {
+    for (entity, zone) in &zones {
+        let problems = zone.validate("zone");
+        if !problems.is_empty() {
+            commands.queue(ReportFdmError(FdmError::InvalidAeroZone {
+                entity,
+                problems,
+            }));
         }
-        total_problems += problems.len();
-    }
-    if total_problems > 0 {
-        warn!(
-            "AeroZone validation found {total_problems} problem(s). \
-             Fix these before trusting simulation results."
-        );
+        let fields = zone.placeholder_fields();
+        if !fields.is_empty() {
+            commands.queue(ReportFdmError(FdmError::PlaceholderCoefficient {
+                entity,
+                fields,
+            }));
+        }
     }
 }

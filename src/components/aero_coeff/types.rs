@@ -21,13 +21,15 @@ use serde::{Deserialize, Serialize};
 /// | Variant | Meaning | At runtime |
 /// |---|---|---|
 /// | `Absent` (default for secondary fields) | Does not apply, by design (symmetric section, no CY) | 0.0, no warning |
-/// | `Placeholder` (default for primary fields) | Must exist, but has no model yet | `warn_once!` and 0.0 |
+/// | `Placeholder` (default for primary fields) | Must exist, but has no model yet | 0.0, and `FdmError::PlaceholderCoefficient` once for each zone |
 /// | `Scalar(0.0)` with [`crate::sourced!`] | Intentional explicit zero | 0.0, no warning |
 /// | `Table1D` / `Table2D` | Full model | Interpolated value |
 ///
 /// `Placeholder` is the `Default` for `AeroCoeff`. Thus, a primary field
-/// without data gives a warning at runtime. It does not give zero without a
-/// warning.
+/// without data reports an error. It does not give zero without a report.
+/// [`AircraftFdmPlugin`](crate::plugin::AircraftFdmPlugin) reports each zone
+/// with a `Placeholder` field as
+/// [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient).
 #[derive(Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[reflect(Serialize, Deserialize)]
 pub enum AeroCoeff {
@@ -45,14 +47,15 @@ pub enum AeroCoeff {
 
     /// Explicit sentinel for "no model yet".
     ///
-    /// Evaluates to `0.0` (the same as `Scalar(0.0)`). On the first
-    /// evaluation, it also emits a `warn_once!`. The warning tells the
-    /// aircraft author that this coefficient still needs data.
+    /// Evaluates to `0.0` (the same as `Scalar(0.0)`). The evaluation logs
+    /// nothing. Instead, the FDM reports each zone with a `Placeholder` field
+    /// as `FdmError::PlaceholderCoefficient`. The report tells the aircraft
+    /// author that this coefficient still needs data.
     ///
     /// This is the [`Default`] value for `AeroCoeff`. It is also the default
     /// for the primary fields (`cl`, `cd`). Each `AeroZone` field that you do
-    /// not set explicitly is `Placeholder`. Thus, the gaps are visible at
-    /// runtime. They do not add a zero without a warning.
+    /// not set explicitly is `Placeholder`. Thus, the gaps are visible. They do
+    /// not add a zero without a report.
     ///
     /// When you have data, replace it with [`AeroCoeff::Scalar`] (with a
     /// [`crate::sourced!`] note) or with a table.
@@ -88,7 +91,8 @@ pub enum AeroCoeff {
 
 impl Default for AeroCoeff {
     /// Returns [`AeroCoeff::Placeholder`]. Thus, each coefficient without data
-    /// gives a warning at runtime, not a zero without a warning.
+    /// reports [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient),
+    /// not a zero without a report.
     fn default() -> Self {
         AeroCoeff::Placeholder
     }
@@ -103,7 +107,8 @@ impl AeroCoeff {
     /// Returns `true` if this coefficient is `Placeholder` (no model yet).
     ///
     /// Use it for validation and tools. In the hot path, call
-    /// [`evaluate`](Self::evaluate). It gives the warning automatically.
+    /// [`evaluate`](Self::evaluate). The plugin reports `Placeholder` fields
+    /// with [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient).
     pub fn is_placeholder(&self) -> bool {
         matches!(self, AeroCoeff::Placeholder)
     }
