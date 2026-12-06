@@ -628,19 +628,26 @@ fn j3cub_inertia_comparison() {
     }
 }
 
-/// Verify the startup validation system detects a deliberately broken zone.
-/// We spawn an AeroZone with unsorted Table1D breakpoints and confirm the
-/// validation system runs without panicking (it logs warnings).
+static REPORTED: std::sync::Mutex<Vec<FdmError>> = std::sync::Mutex::new(Vec::new());
+
+fn record_fdm_errors(error: bevy::ecs::error::BevyError, ctx: bevy::ecs::error::ErrorContext) {
+    match error.downcast_ref::<FdmError>() {
+        Some(fdm_error) => REPORTED.lock().unwrap().push(fdm_error.clone()),
+        None => bevy::ecs::error::match_severity(error, ctx),
+    }
+}
+
+/// A deliberately broken zone gives an `FdmError::InvalidAeroZone`.
+/// The zone has unsorted `Table1D` breakpoints.
 #[test]
-fn startup_validation_catches_bad_zone() {
+fn zone_check_catches_bad_zone() {
     let mut app = App::new();
+    app.set_error_handler(record_fdm_errors);
     app.add_plugins(MinimalPlugins)
         .add_plugins(bevy::transform::TransformPlugin)
         .add_plugins(bevy::asset::AssetPlugin::default())
         .add_plugins(PhysicsPlugins::default())
-        .add_plugins(AircraftFdmPlugin {
-            validate_on_startup: true,
-        });
+        .add_plugins(AircraftFdmPlugin::default());
 
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 60.0,
@@ -674,13 +681,15 @@ fn startup_validation_catches_bad_zone() {
 
     app.finish();
 
-    // Run a few frames: PostStartup validation runs after Startup.
-    // Should NOT panic, only log warnings.
     for _ in 0..3 {
         app.update();
     }
 
-    // If we got here, validation ran without crashing. The actual warnings
-    // are logged via bevy::log and not captured in the test, but the
-    // unit tests in aero_coeff.rs verify the validation logic itself.
+    let reported = REPORTED.lock().unwrap();
+    assert!(
+        reported
+            .iter()
+            .any(|error| matches!(error, FdmError::InvalidAeroZone { .. })),
+        "{reported:?}"
+    );
 }
