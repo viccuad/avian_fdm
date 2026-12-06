@@ -20,12 +20,16 @@ members = [".", "avian_fdm_j3cub_jsbsim"]
 default = ["parry-f32", "debug-plugin"]
 # These features mirror the precision features of avian3d.
 #
-# The FDM always calculates in f32. `f64` changes only the precision of world
-# positions (avian3d `Position`). Use it when bodies move far from the origin.
+# The FDM always calculates in f32. `parry-f64` selects f64 world positions
+# (avian3d `Position`) and the f64 collider backend. Use it when bodies move
+# far from the origin.
 #
 # avian_fdm needs a collider backend. Enable exactly one of `parry-f32` and
-# `parry-f64`. `parry-f64` also enables `f64`. For f64, use
+# `parry-f64`. For f64, use
 # `default-features = false, features = ["parry-f64", "debug-plugin"]`.
+#
+# `f64` is internal: `parry-f64` enables it. Do not enable it alone, because it
+# does not select a collider backend and does not build.
 f64 = ["avian3d/f64"]
 parry-f32 = ["avian3d/parry-f32"]
 parry-f64 = ["f64", "avian3d/parry-f64"]
