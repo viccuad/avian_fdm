@@ -43,6 +43,19 @@ pub(crate) fn world_to_body(rotation: Quat, v_world: Vec3) -> Vec3 {
     rotation.inverse() * v_world
 }
 
+/// Unit vector of the airflow velocity, calculated from alpha and beta.
+///
+/// The vector is in the frame of the angles: the body frame for the angles of
+/// the aircraft, and the zone frame for the local angles of a zone. In both
+/// frames, X is forward, Y is right, and Z is down.
+/// `u = cos(alpha) * cos(beta)`, `v = sin(beta)`, `w = sin(alpha) * cos(beta)`.
+#[inline]
+pub(crate) fn velocity_unit_from_angles(alpha_rad: f32, beta_rad: f32) -> Vec3 {
+    let (sa, ca) = (alpha_rad.sin(), alpha_rad.cos());
+    let (sb, cb) = (beta_rad.sin(), beta_rad.cos());
+    Vec3::new(ca * cb, sb, sa * cb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +120,27 @@ mod tests {
             approx_eq(result, Vec3::X),
             "expected (1,0,0), got {result:?}"
         );
+    }
+
+    /// The velocity is +X in still air, and it tilts down (+Z) with alpha and
+    /// right (+Y) with beta.
+    #[test]
+    fn velocity_unit_follows_the_angles() {
+        let angle_rad = 0.1;
+        assert!(approx_eq(velocity_unit_from_angles(0.0, 0.0), Vec3::X));
+        assert!(velocity_unit_from_angles(angle_rad, 0.0).z > 0.0);
+        assert!(velocity_unit_from_angles(0.0, angle_rad).y > 0.0);
+    }
+
+    #[test]
+    fn velocity_unit_has_length_one() {
+        let angles_rad = [(0.3, 0.2), (-0.5, 0.1), (1.2, -0.7), (-3.0, 1.5)];
+        for (alpha, beta) in angles_rad {
+            let length = velocity_unit_from_angles(alpha, beta).length();
+            assert!(
+                (length - 1.0).abs() < EPS,
+                "alpha {alpha}, beta {beta}: length {length}"
+            );
+        }
     }
 }
