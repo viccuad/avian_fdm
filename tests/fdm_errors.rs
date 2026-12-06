@@ -441,6 +441,39 @@ fn non_finite_aero_force_is_reported_once_for_each_zone() {
     );
 }
 
+/// The induced drag adds up the CL of all zones. A zone with a non-finite
+/// force must not add its CL there, or the force of the whole aircraft is NaN.
+#[test]
+fn non_finite_aero_zone_does_not_affect_the_induced_drag() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    let root = spawn_root(&mut app);
+    let oswald_factor = 0.8;
+    let geometry = AircraftGeometry {
+        wing_area_m2: 10.0,
+        wing_span_m: 10.0,
+        chord_m: 1.0,
+    };
+    app.world_mut()
+        .entity_mut(root)
+        .insert((InducedDrag { oswald_factor }, geometry));
+    spawn_aero_zone_with_cl(&mut app, root, AeroCoeff::Scalar(f32::NAN));
+    spawn_aero_zone_with_cl(&mut app, root, AeroCoeff::Scalar(0.5));
+    for _ in 0..10 {
+        app.update();
+    }
+    common::take_errors();
+    let root_force = app
+        .world()
+        .get::<ConstantForce>(root)
+        .expect("ConstantForce")
+        .0;
+    assert!(
+        root_force.is_finite() && root_force != Vec3::ZERO,
+        "the other zone must keep its force: {root_force:?}"
+    );
+}
+
 #[test]
 fn non_finite_thrust_is_reported_once_for_each_engine() {
     let _guard = common::serial();

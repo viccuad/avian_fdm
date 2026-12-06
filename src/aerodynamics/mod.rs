@@ -186,7 +186,6 @@ pub(crate) fn compute_aero_forces(
                     qbar,
                     remaining,
                 );
-                total_cl_x_area += coeffs.cl * zone.area_m2;
 
                 // Step 2: force and torque in world space.
                 let wf = zone_force_world(
@@ -220,6 +219,7 @@ pub(crate) fn compute_aero_forces(
                 zone_force.force = force;
                 zone_force.world_point = (pos.0 + (body_to_world * ac_body).real()).f32();
 
+                total_cl_x_area += coeffs.cl * zone.area_m2;
                 total_force += force;
                 total_torque += ac_from_cg_world.cross(force) + torque;
                 continue;
