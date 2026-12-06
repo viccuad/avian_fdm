@@ -659,9 +659,10 @@
 //!
 //! - **Clr and Cnp (full effect):** The angle-only correction gives a part of
 //!   these terms. The largest term is the difference in dynamic pressure,
-//!   (V +/- r*y)^2, between zones. The plan is to make `zone_local_angles`
-//!   also scale the local qbar of each zone. With that change, Clr and Cnp
-//!   will be fully emergent, and damage will change them automatically.
+//!   (V +/- r*y)^2, between zones. The plan is to make
+//!   `zone_rate_corrected_angles` also scale the local qbar of each zone. With
+//!   that change, Clr and Cnp will be fully emergent, and damage will change
+//!   them automatically.
 //!
 //! - **Cm_alphadot:** This term needs the time lag between the wing downwash
 //!   and the response of the tail. Instantaneous angle corrections cannot give

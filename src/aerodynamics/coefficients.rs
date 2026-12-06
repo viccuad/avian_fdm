@@ -33,7 +33,7 @@ pub(crate) struct ZoneCoefficients {
 /// 1. **Table evaluation**. The function evaluates CL, CD, CM, Croll, and Cn
 ///    at `alpha_local`. This is the local angle of attack of the zone, with
 ///    the body-rate corrections from
-///    [`zone_local_angles`][super::local_angles::zone_local_angles]. It
+///    [`zone_rate_corrected_angles`](super::zone_rate_corrected_angles). It
 ///    evaluates CY (side force) at `beta_local`. A table can be a constant
 ///    (`f32`), a 1-D function of the primary angle (`Table1D`), or a 2-D
 ///    function of (angle, Re) (`Table2D`).

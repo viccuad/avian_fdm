@@ -7,7 +7,7 @@
 //! ```text
 //! For each aircraft root entity:
 //!   For each AeroZone child:
-//!     0. zone_local_angles             - local alpha and beta of the zone, from the body rates
+//!     0. zone_rate_corrected_angles    - local alpha and beta of the zone, from the body rates
 //!     1. evaluate_zone_coefficients    - evaluate the CL, CD, ... tables, apply scaling and damage
 //!     2. zone_force_world              - turn the stability-frame forces into the world frame
 //!   For each EngineZone child:
@@ -35,7 +35,7 @@ pub(crate) mod world_forces;
 
 pub(crate) use coefficients::evaluate_zone_coefficients;
 pub(crate) use damping::damping_torque;
-pub(crate) use local_angles::zone_local_angles;
+pub(crate) use local_angles::zone_rate_corrected_angles;
 pub(crate) use world_forces::zone_force_world;
 
 use crate::_bevy::*;
@@ -152,7 +152,7 @@ pub(crate) fn compute_aero_forces(
                     (alpha, beta, vel_body_unit_global, body_to_world)
                 } else {
                     let (alpha_zone, beta_zone) = zone_flow_angles(zone_q, vel_body_unit_global);
-                    let (al, bl) = zone_local_angles(
+                    let (al, bl) = zone_rate_corrected_angles(
                         alpha_zone,
                         beta_zone,
                         p,
