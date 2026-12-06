@@ -49,7 +49,7 @@ emergent behaviors appear when computing the AeroZones together.
 - Zone-based damage/failure model with graceful degradation
 - Automatic mass, CG, and inertia tensor from collider geometry
 - Debug gizmo overlays for forces, moments, zones, and colliders
-- Supports the avian3d `f64` feature for large worlds (world positions in f64)
+- Supports `f64` world positions for large worlds, with the `parry-f64` feature
 
 ### Emergent behavior
 
@@ -111,8 +111,8 @@ fn spawn(mut commands: Commands) {
 | Feature | Default | Description |
 |---|---|---|
 | `parry-f32` | yes | Avian3d collider backend for f32 world positions |
-| `parry-f64` | -- | Avian3d collider backend for f64 world positions. Enables `f64` |
-| `f64` | -- | Avian3d f64 world positions. The FDM still calculates in f32 |
+| `parry-f64` | -- | Avian3d collider backend and f64 world positions. Enables `f64`. The FDM still calculates in f32 |
+| `f64` | -- | Internal. `parry-f64` enables it. Do not enable it alone |
 | `debug-plugin` | yes | Bevy Gizmo overlays for forces, moments, and zones |
 
 The features mirror the precision features of avian3d. Enable exactly one of
@@ -121,8 +121,8 @@ The features mirror the precision features of avian3d. Enable exactly one of
 
 ## Numeric precision
 
-The FDM calculates in `f32`, like Avian 0.8. Only world positions use `f64`
-when the `f64` feature is on. The FDM never subtracts two world positions:
+The FDM calculates in `f32`, like Avian 0.8. Only world positions use `f64`,
+with the `parry-f64` feature. The FDM never subtracts two world positions:
 it calculates moment arms in the body frame, relative to the center of mass.
 Thus, it keeps its precision far from the origin. Use `parry-f64` when aircraft
 fly more than about 100 km from the world origin. In an `f32` build, the crate

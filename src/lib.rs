@@ -964,7 +964,7 @@
 //!   torques, and the mass properties in `f32`.
 //! - Only the world position ([`avian3d::prelude::Position`]) uses
 //!   `avian3d::math::Real`. `Real` is `f32` by default, and `f64` with the
-//!   `f64` feature.
+//!   `parry-f64` feature.
 //!
 //! An `f32` value has about 7 significant digits. This is much more than the
 //! accuracy of the aerodynamic data. The FDM math does not lose precision far
@@ -989,7 +989,7 @@
 //! 60 Hz, an aircraft at 50 m/s moves 0.83 m per step, so 0.5 m steps give an
 //! error of up to 40%. No later calculation can recover this precision.
 //!
-//! With `f64`, Avian keeps positions and contact points in `f64`, and it
+//! With `parry-f64`, Avian keeps positions and contact points in `f64`, and it
 //! calculates contacts with `f64` poses. The broad phase stores its bounding
 //! boxes in `f32`, but it rounds them outward. Far from the origin, this costs
 //! performance, but it does not miss contacts. Bevy `Transform` is `f32`, so
@@ -1024,13 +1024,16 @@
 //! | Feature        | Default | Description |
 //! |----------------|---------|-------------|
 //! | `parry-f32`    | yes     | Enables the avian3d collider backend for f32 world positions. |
-//! | `parry-f64`    | --      | Enables the avian3d collider backend for f64 world positions. Also enables `f64`. |
-//! | `f64`          | --      | Enables f64 world positions in avian3d. The FDM still calculates in f32. |
+//! | `parry-f64`    | --      | Enables the avian3d collider backend and f64 world positions. Also enables `f64`. The FDM still calculates in f32. |
+//! | `f64`          | --      | Internal. `parry-f64` enables it. Do not enable it alone. |
 //! | `debug-plugin` | yes     | Bevy gizmo overlays for forces, moments, and zones ([`debug_render`]) |
 //!
 //! These features mirror the precision features of avian3d. Enable exactly one
 //! of `parry-f32` and `parry-f64`. For f64, use
 //! `default-features = false, features = ["parry-f64", "debug-plugin"]`.
+//!
+//! Do not enable `f64` yourself. `avian_fdm` always needs a collider backend,
+//! so `f64` alone does not build. `parry-f64` enables `f64` for you.
 //!
 //! The JSBSim-derived reference aircraft (J-3 Cub) is in the separate
 //! `avian_fdm_j3cub_jsbsim` crate (GPL-3.0-only).
