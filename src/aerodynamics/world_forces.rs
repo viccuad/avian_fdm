@@ -1,21 +1,8 @@
 //! Step 2: turns the stability-frame forces and the pure torques into world coordinates.
 
 use super::coefficients::ZoneCoefficients;
+use super::Wrench;
 use bevy_math::{Quat, Vec3};
-
-/// Force and torque of one zone, in world space.
-pub(crate) struct ZoneWorldForce {
-    /// Aerodynamic force in world coordinates (N).
-    pub force: Vec3,
-    /// Pure aerodynamic torque in world coordinates (N·m).
-    ///
-    /// This is the couple that does not depend on the position of the zone
-    /// (for example, the pitching moment of an airfoil about its own
-    /// aerodynamic center). It is *not* the torque from the moment arm. The
-    /// caller calculates that torque separately, with
-    /// `(zone_position − CG) × force`.
-    pub torque: Vec3,
-}
 
 /// Changes non-dimensional coefficients into a force and a torque in world
 /// space.
@@ -71,6 +58,14 @@ pub(crate) struct ZoneWorldForce {
 ///              CM    * qbar * S_zone * c_bar_zone,
 ///              Cn    * qbar * S_zone * b )
 /// ```
+///
+/// # Returns
+///
+/// The force (N) and the pure aerodynamic torque (N*m), both in world
+/// orientation. The torque is the couple that does not depend on the position
+/// of the zone, for example the pitching moment of an airfoil about its own
+/// aerodynamic center. It does not include the torque of the force about the
+/// CG. The caller adds that torque with `(zone_position - CG) x force`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn zone_force_world(
     coeffs: &ZoneCoefficients,
@@ -81,7 +76,7 @@ pub(crate) fn zone_force_world(
     alpha: f32,
     vel_zone_unit: Vec3,
     zone_to_world: Quat,
-) -> ZoneWorldForce {
+) -> Wrench {
     // Drag: opposes the full 3-D velocity vector in the zone frame.
     let drag_zone = vel_zone_unit * (-coeffs.cd * qbar * zone_area);
 
@@ -105,7 +100,7 @@ pub(crate) fn zone_force_world(
     );
     let torque = zone_to_world * torque_zone;
 
-    ZoneWorldForce { force, torque }
+    Wrench { force, torque }
 }
 
 #[cfg(test)]

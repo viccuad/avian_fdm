@@ -57,6 +57,18 @@ use engine_coupling::accumulate_engine_force;
 use induced_drag::apply_induced_drag;
 use local_angles::zone_flow_angles;
 
+/// Force and torque.
+///
+/// The doc comment of each function that returns a `Wrench` states the frame
+/// and the reference point of the torque.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Wrench {
+    /// Force (N).
+    pub force: Vec3,
+    /// Torque (N*m).
+    pub torque: Vec3,
+}
+
 /// Bevy system that runs the aerodynamic pipeline in each physics step.
 ///
 /// If the force or torque of a zone is not finite, the system uses zero for
