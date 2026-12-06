@@ -77,6 +77,7 @@ use avian3d::prelude::{AngularVelocity, ConstantForce, ConstantTorque, LinearVel
 
 use crate::_bevy::*;
 use crate::components::{AircraftGeometry, ControlInputs, FlightState};
+use crate::math::velocity_unit_from_angles;
 
 /// Frames that [`measure`] runs before it reads the force. The first frames
 /// let Avian and the FDM take the commanded velocity.
@@ -163,7 +164,8 @@ pub fn measure(app: &mut App, aircraft: Entity, flow: &FlowCondition) -> Aircraf
     world.entity_mut(aircraft).insert((
         HeldFlow {
             rotation,
-            velocity_body: wind_axis(flow.alpha_rad, flow.beta_rad) * flow.airspeed_m_s,
+            velocity_body: velocity_unit_from_angles(flow.alpha_rad, flow.beta_rad)
+                * flow.airspeed_m_s,
             rates_body: flow.body_rates_rad_s,
         },
         flow.controls.clone(),
@@ -199,23 +201,12 @@ pub fn measure(app: &mut App, aircraft: Entity, flow: &FlowCondition) -> Aircraf
         beta_rad: b,
         dynamic_pressure_pa: state.dynamic_pressure_pa,
         cl: force.dot(lift_axis) / qs,
-        cd: -force.dot(wind_axis(a, b)) / qs,
+        cd: -force.dot(velocity_unit_from_angles(a, b)) / qs,
         cy: force.y / qs,
         croll: torque.x / (qs * geometry.wing_span_m),
         cm: torque.y / (qs * geometry.chord_m),
         cn: torque.z / (qs * geometry.wing_span_m),
     }
-}
-
-/// Unit vector of the relative wind velocity in the body frame (the direction
-/// of motion through the air) for the angle of attack `alpha` and the
-/// sideslip `beta`.
-fn wind_axis(alpha: f32, beta: f32) -> Vec3 {
-    Vec3::new(
-        alpha.cos() * beta.cos(),
-        beta.sin(),
-        alpha.sin() * beta.cos(),
-    )
 }
 
 /// The flow that [`measure`] holds on an aircraft.
@@ -245,20 +236,5 @@ pub(crate) fn hold_flow(
         rotation.0 = flow.rotation;
         velocity.0 = flow.rotation * flow.velocity_body;
         angular_velocity.0 = flow.rotation * flow.rates_body;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The wind axis is +X in still air, and it tilts down (+Z) with alpha
-    /// and right (+Y) with beta.
-    #[test]
-    fn wind_axis_follows_the_body_angles() {
-        assert!(wind_axis(0.0, 0.0).abs_diff_eq(Vec3::X, 1e-6));
-        assert!(wind_axis(0.1, 0.0).z > 0.0);
-        assert!(wind_axis(0.0, 0.1).y > 0.0);
-        assert!((wind_axis(0.3, 0.2).length() - 1.0).abs() < 1e-6);
     }
 }

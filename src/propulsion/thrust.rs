@@ -1,4 +1,4 @@
-//! System that calculates the engine thrust (Gagg-Ferrar altitude model).
+//! System that calculates the engine thrust.
 
 use crate::_bevy::*;
 use avian3d::math::{ToF32Precision, ToRealPrecision};
@@ -7,13 +7,20 @@ use std::collections::HashSet;
 
 use super::engine_zone::EngineZone;
 use super::throttle::interp_curve;
+use crate::atmosphere::RHO0;
 use crate::components::{
     get_remaining, AtmosphereState, ControlInputs, Failure, FlightState, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
 
-/// Standard air density at sea level (kg/m³).
-pub(super) const RHO_0: f32 = 1.225;
+/// Exponent of the density ratio in the thrust: T ~ (rho / rho_0)^0.7.
+///
+/// It is not the Gagg-Farrar formula. The module docs of `propulsion` compare
+/// the two.
+const DENSITY_EXPONENT: f32 = sourced!(
+    0.7,
+    "Estimate: first avian_fdm design (2026-03), no published source; not validated"
+);
 
 /// Calculates the thrust of each engine zone and writes it to its `ZoneForce`.
 ///
@@ -62,31 +69,14 @@ pub(crate) fn compute_engine_zone_forces(
             continue;
         };
 
-        // 1. Throttle position to thrust fraction.
-        let throttle = ctrl.throttle.clamp(0.0, 1.0);
-        let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
-
-        // 2. Gagg-Ferrar altitude correction.
-        let rho = atmos.density_kgm3;
-        let density_ratio = (rho / RHO_0).max(0.0);
-
-        // 3. Thrust decay with speed, for fixed-pitch propellers.
-        let speed_factor = if let Some(v_zero) = engine.zero_thrust_speed_ms {
-            let ratio = flight.airspeed_ms / v_zero;
-            (1.0 - ratio * ratio).max(0.0)
-        } else {
-            1.0
-        };
-
-        let thrust_n = engine.max_thrust_n
-            * remaining
-            * thrust_fraction
-            * density_ratio.powf(0.7)
-            * speed_factor;
-
-        // 4. Turns the thrust axis from the body frame to world space, and writes ZoneForce.
-        let q = rot.0;
-        let thrust_world = q * (engine.thrust_axis_body.normalize_or_zero() * thrust_n);
+        let thrust_world = engine_thrust_world(
+            engine,
+            ctrl.throttle,
+            atmos.density_kgm3,
+            flight.airspeed_ms,
+            remaining,
+            rot.0,
+        );
 
         if !thrust_world.is_finite() {
             if reported.insert(entity) {
@@ -96,33 +86,167 @@ pub(crate) fn compute_engine_zone_forces(
         }
 
         zone_force.force = thrust_world;
-        zone_force.world_point = (pos.0 + (q * engine_transform.translation).real()).f32();
+        zone_force.world_point = (pos.0 + (rot.0 * engine_transform.translation).real()).f32();
     }
+}
+
+/// Thrust vector of one engine zone in world space (N).
+///
+/// `throttle` is the raw control input. The function clamps it to [0, 1].
+/// `remaining` is the health fraction of the engine (1 = intact). The thrust
+/// is zero if the thrust axis is zero.
+pub(crate) fn engine_thrust_world(
+    engine: &EngineZone,
+    throttle: f32,
+    density_kgm3: f32,
+    airspeed_ms: f32,
+    remaining: f32,
+    body_to_world: Quat,
+) -> Vec3 {
+    // 1. Throttle position to thrust fraction.
+    let throttle = throttle.clamp(0.0, 1.0);
+    let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
+
+    // 2. Altitude correction.
+    let density_ratio = (density_kgm3 / RHO0).max(0.0);
+
+    // 3. Thrust decay with speed, for fixed-pitch propellers.
+    let speed_factor = if let Some(v_zero) = engine.zero_thrust_speed_ms {
+        let ratio = airspeed_ms / v_zero;
+        (1.0 - ratio * ratio).max(0.0)
+    } else {
+        1.0
+    };
+
+    let thrust_n = engine.max_thrust_n
+        * remaining
+        * thrust_fraction
+        * density_ratio.powf(DENSITY_EXPONENT)
+        * speed_factor;
+
+    // 4. Turns the thrust axis from the body frame to world space.
+    body_to_world * (engine.thrust_axis_body.normalize_or_zero() * thrust_n)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::FRAC_PI_2;
 
-    #[test]
-    fn gagg_ferrar_sea_level() {
-        let density_ratio = (RHO_0 / RHO_0).max(0.0);
-        let thrust = 500.0 * 0.8 * density_ratio.powf(0.7);
-        assert!((thrust - 400.0).abs() < 1e-6);
+    // Relative to the thrust, which is about 500 N in f32.
+    const REL_TOL: f32 = 1e-6;
+    const MAX_THRUST_N: f32 = 500.0;
+    const ZERO_THRUST_SPEED_MS: f32 = 80.0;
+    const FULL_THROTTLE: f32 = 1.0;
+    const INTACT: f32 = 1.0;
+    const STATIC_MS: f32 = 0.0;
+
+    fn engine() -> EngineZone {
+        EngineZone {
+            max_thrust_n: MAX_THRUST_N,
+            zero_thrust_speed_ms: Some(ZERO_THRUST_SPEED_MS),
+            ..Default::default()
+        }
+    }
+
+    fn thrust(
+        engine: &EngineZone,
+        throttle: f32,
+        density_kgm3: f32,
+        airspeed_ms: f32,
+        remaining: f32,
+    ) -> Vec3 {
+        engine_thrust_world(
+            engine,
+            throttle,
+            density_kgm3,
+            airspeed_ms,
+            remaining,
+            Quat::IDENTITY,
+        )
+    }
+
+    fn assert_close(actual: Vec3, expected: Vec3) {
+        assert!(
+            (actual - expected).length() <= REL_TOL * expected.length(),
+            "{actual:?} != {expected:?}"
+        );
     }
 
     #[test]
-    fn gagg_ferrar_altitude_reduces_thrust() {
-        let rho_alt = 0.9;
-        let ratio = (rho_alt / RHO_0).powf(0.7);
-        assert!(ratio < 1.0);
+    fn sea_level_full_throttle_static_gives_max_thrust_along_the_axis() {
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, STATIC_MS, INTACT);
+        assert_close(t, Vec3::X * MAX_THRUST_N);
     }
 
     #[test]
-    fn zero_remaining_zero_thrust() {
-        let remaining = 0.0_f32;
-        let max_thrust = 500.0_f32;
-        let thrust = max_thrust * remaining;
-        assert_eq!(thrust, 0.0);
+    fn lower_density_scales_thrust_by_the_density_ratio_power() {
+        let density_kgm3 = 0.9;
+        let t = thrust(&engine(), FULL_THROTTLE, density_kgm3, STATIC_MS, INTACT);
+        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO0).powf(DENSITY_EXPONENT);
+        assert_close(t, Vec3::X * expected_n);
+    }
+
+    #[test]
+    fn half_the_zero_thrust_speed_gives_three_quarters_of_the_thrust() {
+        let speed_factor = 0.75;
+        let t = thrust(
+            &engine(),
+            FULL_THROTTLE,
+            RHO0,
+            0.5 * ZERO_THRUST_SPEED_MS,
+            INTACT,
+        );
+        assert_close(t, Vec3::X * MAX_THRUST_N * speed_factor);
+    }
+
+    #[test]
+    fn zero_thrust_speed_gives_zero_thrust() {
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, ZERO_THRUST_SPEED_MS, INTACT);
+        assert_eq!(t, Vec3::ZERO);
+    }
+
+    #[test]
+    fn detached_engine_gives_zero_thrust() {
+        let detached = 0.0;
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, STATIC_MS, detached);
+        assert_eq!(t, Vec3::ZERO);
+    }
+
+    #[test]
+    fn throttle_above_one_gives_full_throttle_thrust() {
+        let over_throttle = 1.5;
+        let e = engine();
+        assert_eq!(
+            thrust(&e, over_throttle, RHO0, STATIC_MS, INTACT),
+            thrust(&e, FULL_THROTTLE, RHO0, STATIC_MS, INTACT)
+        );
+    }
+
+    #[test]
+    fn zero_thrust_axis_gives_zero_thrust_not_nan() {
+        let e = EngineZone {
+            thrust_axis_body: Vec3::ZERO,
+            ..engine()
+        };
+        assert_eq!(
+            thrust(&e, FULL_THROTTLE, RHO0, STATIC_MS, INTACT),
+            Vec3::ZERO
+        );
+    }
+
+    /// A rotation of 90 deg about +Y turns body +X into world -Z.
+    #[test]
+    fn body_to_world_turns_the_thrust() {
+        let body_to_world = Quat::from_rotation_y(FRAC_PI_2);
+        let t = engine_thrust_world(
+            &engine(),
+            FULL_THROTTLE,
+            RHO0,
+            STATIC_MS,
+            INTACT,
+            body_to_world,
+        );
+        assert_close(t, -Vec3::Z * MAX_THRUST_N);
     }
 }

@@ -1,5 +1,24 @@
 //! Step 0: the local angle of attack and sideslip angle of each zone.
 
+use bevy_math::{Quat, Vec3};
+
+/// Calculates the geometric angle of attack and sideslip angle in the frame of a zone.
+///
+/// The function turns the unit velocity of the airflow from the body frame
+/// into the zone frame. Thus, the angles include the dihedral and the sweep of
+/// the zone. [`zone_rate_corrected_angles`] then adds the body rates.
+///
+/// Returns `(alpha, beta)`, both in radians.
+#[inline]
+pub(crate) fn zone_flow_angles(zone_rotation: Quat, vel_body_unit: Vec3) -> (f32, f32) {
+    let vel_zone = zone_rotation.inverse() * vel_body_unit;
+    let alpha_zone = vel_zone.z.atan2(vel_zone.x);
+    let beta_zone = vel_zone
+        .y
+        .atan2((vel_zone.x * vel_zone.x + vel_zone.z * vel_zone.z).sqrt());
+    (alpha_zone, beta_zone)
+}
+
 /// Calculates the local angle of attack and sideslip angle of a zone.
 ///
 /// The angular rates of the body add a local velocity at each zone. This
@@ -73,7 +92,7 @@
 ///
 /// `(alpha_local, beta_local)`, both in radians.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn zone_local_angles(
+pub(crate) fn zone_rate_corrected_angles(
     alpha: f32,
     beta: f32,
     p: f32,
@@ -95,7 +114,7 @@ mod tests {
     use crate::aerodynamics::world_forces::zone_force_world;
     use crate::components::aero_coeff::AeroCoeff;
     use crate::components::{AeroZone, ControlInputs};
-    use bevy_math::{Quat, Vec3};
+    use crate::math::velocity_unit_from_angles;
 
     fn neutral_controls() -> ControlInputs {
         ControlInputs {
@@ -111,7 +130,7 @@ mod tests {
     /// Layer 1: positive roll rate + positive spanwise station → increased local α.
     #[test]
     fn roll_rate_increases_alpha_at_positive_y() {
-        let (alpha_l, beta_l) = zone_local_angles(0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 4.0, 50.0);
+        let (alpha_l, beta_l) = zone_rate_corrected_angles(0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 4.0, 50.0);
         let expected = 0.1 + 4.0 / 50.0;
         assert!(
             (alpha_l - expected).abs() < EPS,
@@ -123,7 +142,7 @@ mod tests {
     /// Layer 1: port wing (y < 0) gets reduced α under positive roll rate.
     #[test]
     fn roll_rate_decreases_alpha_at_negative_y() {
-        let (alpha_l, _) = zone_local_angles(0.1, 0.0, 1.0, 0.0, 0.0, 0.0, -4.0, 50.0);
+        let (alpha_l, _) = zone_rate_corrected_angles(0.1, 0.0, 1.0, 0.0, 0.0, 0.0, -4.0, 50.0);
         let expected = 0.1 - 4.0 / 50.0;
         assert!(
             (alpha_l - expected).abs() < EPS,
@@ -134,7 +153,7 @@ mod tests {
     /// Layer 2: tail (x < 0) sees increased α during pull (q > 0) — pitch damping.
     #[test]
     fn pitch_rate_increases_alpha_at_tail() {
-        let (alpha_l, _) = zone_local_angles(0.1, 0.0, 0.0, 1.0, 0.0, -4.0, 0.0, 50.0);
+        let (alpha_l, _) = zone_rate_corrected_angles(0.1, 0.0, 0.0, 1.0, 0.0, -4.0, 0.0, 50.0);
         let expected = 0.1 + 4.0 / 50.0;
         assert!(
             (alpha_l - expected).abs() < EPS,
@@ -145,7 +164,7 @@ mod tests {
     /// Layer 2: nose (x > 0) sees reduced α during pull — canard effect.
     #[test]
     fn pitch_rate_decreases_alpha_at_nose() {
-        let (alpha_l, _) = zone_local_angles(0.1, 0.0, 0.0, 1.0, 0.0, 4.0, 0.0, 50.0);
+        let (alpha_l, _) = zone_rate_corrected_angles(0.1, 0.0, 0.0, 1.0, 0.0, 4.0, 0.0, 50.0);
         let expected = 0.1 - 4.0 / 50.0;
         assert!(
             (alpha_l - expected).abs() < EPS,
@@ -156,7 +175,8 @@ mod tests {
     /// Layer 3: aft zone (x < 0) sees reduced sideslip during right yaw (r > 0).
     #[test]
     fn yaw_rate_shifts_beta_at_longitudinal_station() {
-        let (alpha_l, beta_l) = zone_local_angles(0.0, 0.05, 0.0, 0.0, 1.0, -3.0, 0.0, 50.0);
+        let (alpha_l, beta_l) =
+            zone_rate_corrected_angles(0.0, 0.05, 0.0, 0.0, 1.0, -3.0, 0.0, 50.0);
         let expected_beta = 0.05 + (-3.0) / 50.0;
         assert!(
             (beta_l - expected_beta).abs() < EPS,
@@ -168,7 +188,7 @@ mod tests {
     /// Layer 3: purely spanwise zone (x = 0) sees no β change from yaw rate.
     #[test]
     fn yaw_rate_does_not_shift_beta_at_spanwise_zone() {
-        let (_, beta_l) = zone_local_angles(0.0, 0.05, 0.0, 0.0, 1.0, 0.0, 3.0, 50.0);
+        let (_, beta_l) = zone_rate_corrected_angles(0.0, 0.05, 0.0, 0.0, 1.0, 0.0, 3.0, 50.0);
         assert!(
             (beta_l - 0.05).abs() < EPS,
             "purely spanwise zone should see no β change from yaw rate, got {beta_l}"
@@ -178,7 +198,7 @@ mod tests {
     /// Zero body rates: local angles equal global angles.
     #[test]
     fn zero_rates_leave_angles_unchanged() {
-        let (a, b) = zone_local_angles(0.2, 0.1, 0.0, 0.0, 0.0, -2.0, 3.0, 30.0);
+        let (a, b) = zone_rate_corrected_angles(0.2, 0.1, 0.0, 0.0, 0.0, -2.0, 3.0, 30.0);
         assert!((a - 0.2).abs() < EPS, "zero rates should not alter α");
         assert!((b - 0.1).abs() < EPS, "zero rates should not alter β");
     }
@@ -189,9 +209,21 @@ mod tests {
         // p = 1, q = 1, r = 1; x = 2, y = 3; V = 10
         // alpha_local = 0.1 + (1*3 - 1*2)/10 = 0.2
         // beta_local  = 0.05 + 1*2/10 = 0.25
-        let (a, b) = zone_local_angles(0.1, 0.05, 1.0, 1.0, 1.0, 2.0, 3.0, 10.0);
+        let (a, b) = zone_rate_corrected_angles(0.1, 0.05, 1.0, 1.0, 1.0, 2.0, 3.0, 10.0);
         assert!((a - 0.2).abs() < EPS, "combined α layers, got {a}");
         assert!((b - 0.25).abs() < EPS, "combined β layers, got {b}");
+    }
+
+    /// The identity zone rotation gives the angles that made the velocity.
+    #[test]
+    fn identity_zone_flow_angles_are_the_body_angles() {
+        let angles_rad = [(0.0, 0.0), (0.2, 0.1), (-0.3, -0.25), (1.0, 0.5)];
+        for (alpha, beta) in angles_rad {
+            let vel_body = velocity_unit_from_angles(alpha, beta);
+            let (a, b) = zone_flow_angles(Quat::IDENTITY, vel_body);
+            assert!((a - alpha).abs() < EPS, "alpha {alpha}, got {a}");
+            assert!((b - beta).abs() < EPS, "beta {beta}, got {b}");
+        }
     }
 
     /// Dihedral effect via zone rotation: projecting body velocity into a zone
@@ -206,22 +238,13 @@ mod tests {
         let alpha_body: f32 = 0.05;
         let beta: f32 = 0.2; // wind from the right
 
-        // Unit velocity vector in the body frame.
-        let vel_body = Vec3::new(
-            alpha_body.cos() * beta.cos(),
-            beta.sin(),
-            alpha_body.sin() * beta.cos(),
-        );
+        let vel_body = velocity_unit_from_angles(alpha_body, beta);
 
         // Starboard wing: a tip-up rotation is from_rotation_x(-gamma).
-        let zone_q_stbd = Quat::from_rotation_x(-gamma);
-        let vel_stbd = zone_q_stbd.inverse() * vel_body;
-        let alpha_stbd = vel_stbd.z.atan2(vel_stbd.x);
+        let (alpha_stbd, _) = zone_flow_angles(Quat::from_rotation_x(-gamma), vel_body);
 
         // Port wing: a tip-up rotation is from_rotation_x(+gamma).
-        let zone_q_port = Quat::from_rotation_x(gamma);
-        let vel_port = zone_q_port.inverse() * vel_body;
-        let alpha_port = vel_port.z.atan2(vel_port.x);
+        let (alpha_port, _) = zone_flow_angles(Quat::from_rotation_x(gamma), vel_body);
 
         assert!(
             alpha_stbd > alpha_body,
@@ -260,10 +283,10 @@ mod tests {
         let re = 1e6;
         let qbar = 1500.0;
 
-        let (al_r, bl_r) = zone_local_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, 4.0, v);
+        let (al_r, bl_r) = zone_rate_corrected_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, 4.0, v);
         let cr = evaluate_zone_coefficients(&zone, &ctrl, al_r, bl_r, re, qbar, 1.0);
 
-        let (al_l, bl_l) = zone_local_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, -4.0, v);
+        let (al_l, bl_l) = zone_rate_corrected_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, -4.0, v);
         let cl_coeffs = evaluate_zone_coefficients(&zone, &ctrl, al_l, bl_l, re, qbar, 1.0);
 
         assert!(
@@ -274,8 +297,8 @@ mod tests {
         );
 
         let b2w = Quat::IDENTITY;
-        let vel_r = Vec3::new(al_r.cos() * bl_r.cos(), bl_r.sin(), al_r.sin() * bl_r.cos());
-        let vel_l = Vec3::new(al_l.cos() * bl_l.cos(), bl_l.sin(), al_l.sin() * bl_l.cos());
+        let vel_r = velocity_unit_from_angles(al_r, bl_r);
+        let vel_l = velocity_unit_from_angles(al_l, bl_l);
         let wf_r = zone_force_world(&cr, qbar, 16.0, 10.0, 1.6, al_r, vel_r, b2w);
         let wf_l = zone_force_world(&cl_coeffs, qbar, 16.0, 10.0, 1.6, al_l, vel_l, b2w);
 

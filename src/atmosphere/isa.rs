@@ -111,6 +111,12 @@ const GAMMA: f32 = 1.4;
 /// Pressure exponent in the troposphere: g / (R · L).
 const TROP_EXPONENT: f32 = G / (R_AIR * L); // ~ 5.2559
 
+/// Sea-level density (kg/m^3), from the ideal gas law: P0 / (R * T0).
+///
+/// It is the reference of each density ratio. It has the same `f32` operations
+/// as the density of [`atmosphere_at`], so at sea level the ratio is exactly 1.
+pub(crate) const RHO0: f32 = P0 / (R_AIR * T0);
+
 /// Sutherland reference temperature (K).
 const T_REF_SUTH: f32 = 273.15;
 /// Sutherland reference dynamic viscosity (kg/(m·s)).
@@ -259,6 +265,12 @@ mod tests {
             "ρ₀ {}",
             atm.density_kgm3
         );
+    }
+
+    /// A density ratio against `RHO0` is exactly 1 at sea level.
+    #[test]
+    fn rho0_is_the_sea_level_density_of_atmosphere_at() {
+        assert_eq!(atmosphere_at(0.0).density_kgm3, RHO0);
     }
 
     #[test]

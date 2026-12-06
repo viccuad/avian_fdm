@@ -7,7 +7,7 @@
 //! ```text
 //! For each aircraft root entity:
 //!   For each AeroZone child:
-//!     0. zone_local_angles             - local alpha and beta of the zone, from the body rates
+//!     0. zone_rate_corrected_angles    - local alpha and beta of the zone, from the body rates
 //!     1. evaluate_zone_coefficients    - evaluate the CL, CD, ... tables, apply scaling and damage
 //!     2. zone_force_world              - turn the stability-frame forces into the world frame
 //!   For each EngineZone child:
@@ -35,7 +35,7 @@ pub(crate) mod world_forces;
 
 pub(crate) use coefficients::evaluate_zone_coefficients;
 pub(crate) use damping::damping_torque;
-pub(crate) use local_angles::zone_local_angles;
+pub(crate) use local_angles::zone_rate_corrected_angles;
 pub(crate) use world_forces::zone_force_world;
 
 use crate::_bevy::*;
@@ -50,9 +50,12 @@ use crate::components::{
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
+use crate::kinematics::MIN_AIRSPEED_MS;
+use crate::math::velocity_unit_from_angles;
 
 use engine_coupling::accumulate_engine_force;
 use induced_drag::apply_induced_drag;
+use local_angles::zone_flow_angles;
 
 /// Bevy system that runs the aerodynamic pipeline in each physics step.
 ///
@@ -104,7 +107,7 @@ pub(crate) fn compute_aero_forces(
         cf.0 = Vec3::ZERO;
         ct.0 = Vec3::ZERO;
 
-        if flight.airspeed_ms < 1e-4 {
+        if flight.airspeed_ms < MIN_AIRSPEED_MS {
             continue;
         }
 
@@ -124,9 +127,7 @@ pub(crate) fn compute_aero_forces(
         let body_to_world = rot.0;
         let com_body = com.0;
 
-        let (sa, ca) = (alpha.sin(), alpha.cos());
-        let (sb, cb) = (beta.sin(), beta.cos());
-        let vel_body_unit_global = Vec3::new(ca * cb, sb, sa * cb);
+        let vel_body_unit_global = velocity_unit_from_angles(alpha, beta);
         let use_lod = lod_damping.is_some();
 
         let mut total_cl_x_area: f32 = 0.0;
@@ -151,12 +152,8 @@ pub(crate) fn compute_aero_forces(
                 let (alpha_local, beta_local, vel_zone_unit_local, zone_to_world) = if use_lod {
                     (alpha, beta, vel_body_unit_global, body_to_world)
                 } else {
-                    let vel_zone = zone_q.inverse() * vel_body_unit_global;
-                    let alpha_zone = vel_zone.z.atan2(vel_zone.x);
-                    let beta_zone = vel_zone
-                        .y
-                        .atan2((vel_zone.x * vel_zone.x + vel_zone.z * vel_zone.z).sqrt());
-                    let (al, bl) = zone_local_angles(
+                    let (alpha_zone, beta_zone) = zone_flow_angles(zone_q, vel_body_unit_global);
+                    let (al, bl) = zone_rate_corrected_angles(
                         alpha_zone,
                         beta_zone,
                         p,
@@ -166,12 +163,10 @@ pub(crate) fn compute_aero_forces(
                         zone_body_from_cg.y,
                         v,
                     );
-                    let (sal, cal) = (al.sin(), al.cos());
-                    let (sbl, cbl) = (bl.sin(), bl.cos());
                     (
                         al,
                         bl,
-                        Vec3::new(cal * cbl, sbl, sal * cbl),
+                        velocity_unit_from_angles(al, bl),
                         body_to_world * zone_q,
                     )
                 };

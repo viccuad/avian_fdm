@@ -8,7 +8,7 @@ use bevy_math::{Quat, Vec3};
 ///
 /// This is a **LOD (level of detail) fallback**. It is for aircraft with too
 /// few zones to make realistic physical damping from geometry. For full
-/// detail, use [`zone_local_angles`][super::local_angles::zone_local_angles]
+/// detail, use [`zone_rate_corrected_angles`](super::zone_rate_corrected_angles)
 /// for each zone. The differences between the forces of the wing and tail
 /// zones then oppose the body rates without explicit derivatives.
 ///

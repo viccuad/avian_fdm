@@ -458,14 +458,16 @@
 //!
 //! ## Propulsion Coupling
 //!
-//! Thrust uses the Gagg-Ferrar altitude correction. The zone health, the
-//! throttle curve, the air density ratio, and the airspeed scale the maximum
-//! thrust:
+//! The zone health, the throttle curve, the air density ratio, and the
+//! airspeed scale the maximum thrust:
 //!
 //! ```text
 //! T            = T_max * remaining * throttle_curve(throttle) * (rho / rho_0)^0.7 * speed_factor
 //! speed_factor = max(0, 1 - (V / V_zero)^2)    (1.0 if zero_thrust_speed_ms is None)
 //! ```
+//!
+//! The density exponent 0.7 is an estimate with no published source. It is not
+//! the Gagg-Farrar formula, and the thrust at altitude is not validated.
 //!
 //! Each [`components::EngineZone`] has a thrust direction in the body frame.
 //! The position of the engine sets the moment arm to the CG.
@@ -659,9 +661,10 @@
 //!
 //! - **Clr and Cnp (full effect):** The angle-only correction gives a part of
 //!   these terms. The largest term is the difference in dynamic pressure,
-//!   (V +/- r*y)^2, between zones. The plan is to make `zone_local_angles`
-//!   also scale the local qbar of each zone. With that change, Clr and Cnp
-//!   will be fully emergent, and damage will change them automatically.
+//!   (V +/- r*y)^2, between zones. The plan is to make
+//!   `zone_rate_corrected_angles` also scale the local qbar of each zone. With
+//!   that change, Clr and Cnp will be fully emergent, and damage will change
+//!   them automatically.
 //!
 //! - **Cm_alphadot:** This term needs the time lag between the wing downwash
 //!   and the response of the tail. Instantaneous angle corrections cannot give

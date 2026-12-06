@@ -14,6 +14,7 @@ use super::configuration::{FdmDebugRender, FdmGizmos};
 use crate::components::{
     AeroZone, AircraftGeometry, Failure, FlightState, GizmoContours, GizmoShape, ZoneForce,
 };
+use crate::math::velocity_unit_from_angles;
 
 //
 // Center of gravity
@@ -399,13 +400,8 @@ pub(super) fn debug_render_wind(
         let nose_dir = tf.rotation * Vec3::X;
 
         // Freestream direction: the wind comes from the direction opposite to
-        // the velocity vector. The function rebuilds the velocity direction
-        // from alpha and beta in the body frame, and then turns it into world
-        // space. Body-frame velocity components from alpha and beta:
-        // u = cos(alpha) * cos(beta), v = sin(beta), w = sin(alpha) * cos(beta)
-        let (sa, ca) = (fs.alpha_rad.sin(), fs.alpha_rad.cos());
-        let (sb, cb) = (fs.beta_rad.sin(), fs.beta_rad.cos());
-        let vel_body_dir = Vec3::new(ca * cb, sb, sa * cb); // unit vector
+        // the velocity vector.
+        let vel_body_dir = velocity_unit_from_angles(fs.alpha_rad, fs.beta_rad);
         let vel_world_dir = tf.rotation * vel_body_dir;
 
         // Arrow length: a fixed 2 m, so that it does not dwarf the force arrows.
