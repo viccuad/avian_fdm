@@ -14,8 +14,12 @@
 use crate::_bevy::*;
 use crate::atmosphere::WindResource;
 use crate::components::{AtmosphereState, FlightState};
+#[cfg(not(feature = "f64"))]
+use crate::error::{FdmError, ReportFdmError};
 use crate::planet::{altitude_m, PlanetResource};
 use avian3d::prelude::{Position, Rotation};
+#[cfg(not(feature = "f64"))]
+use std::collections::HashSet;
 
 /// Updates [`FlightState`] on each aircraft from the velocity and the atmosphere.
 ///
@@ -31,10 +35,12 @@ use avian3d::prelude::{Position, Rotation};
 /// exists, the altitude is the distance from the planet center minus
 /// `radius_m`. If not, the altitude is the `y` component of `Position`.
 ///
-/// In an `f32` build, it also warns once if an aircraft is too far from the
-/// world origin for `f32` positions (see `F32_POSITION_LIMIT_M`).
+/// In an `f32` build, it also reports [`FdmError::FarFromOrigin`] once for each
+/// aircraft that is too far from the world origin for `f32` positions (see
+/// `F32_POSITION_LIMIT_M`).
 pub(crate) fn update_flight_state(
     mut query: Query<(
+        Entity,
         &Position,
         &Rotation,
         &avian3d::prelude::LinearVelocity,
@@ -44,14 +50,18 @@ pub(crate) fn update_flight_state(
     )>,
     wind: Option<Res<WindResource>>,
     planet: Option<Res<PlanetResource>>,
+    #[cfg(not(feature = "f64"))] mut commands: Commands,
+    #[cfg(not(feature = "f64"))] mut reported: Local<HashSet<Entity>>,
 ) {
     use crate::math::world_to_body;
 
     let wind_world = wind.map(|w| w.velocity_world_ms).unwrap_or(Vec3::ZERO);
 
-    for (pos, rot, lin_vel, ang_vel, atm, mut fs) in &mut query {
+    for (entity, pos, rot, lin_vel, ang_vel, atm, mut fs) in &mut query {
         #[cfg(not(feature = "f64"))]
-        warn_if_far_from_origin(pos);
+        report_if_far_from_origin(entity, pos, &mut commands, &mut reported);
+        #[cfg(feature = "f64")]
+        let _ = entity;
 
         let altitude_m = altitude_m(pos, planet.as_deref());
 
@@ -115,24 +125,25 @@ pub(crate) fn update_flight_state(
 #[cfg(not(feature = "f64"))]
 const F32_POSITION_LIMIT_M: f32 = 100_000.0;
 
-/// Warns once if an aircraft is farther than [`F32_POSITION_LIMIT_M`] from the
-/// world origin in an `f32` build.
+/// Reports [`FdmError::FarFromOrigin`] once for each aircraft that is farther
+/// than [`F32_POSITION_LIMIT_M`] from the world origin in an `f32` build.
 ///
 /// Avian adds the movement of each physics step to [`Position`] in one
 /// addition. Far from the origin, `f32` rounds this movement, and the physics
 /// is wrong. The `f64` conversion in [`altitude_m`] cannot fix this, because
 /// `Position` already lost the precision.
 #[cfg(not(feature = "f64"))]
-fn warn_if_far_from_origin(pos: &Position) {
+fn report_if_far_from_origin(
+    entity: Entity,
+    pos: &Position,
+    commands: &mut Commands,
+    reported: &mut HashSet<Entity>,
+) {
     let distance_m = pos.0.length();
-    if distance_m > F32_POSITION_LIMIT_M {
-        let step_m = f32::from_bits(distance_m.to_bits() + 1) - distance_m;
-        warn_once!(
-            "An aircraft is {:.0} km from the world origin. In an f32 build, positions there \
-             have steps of {:.3} m, and the physics is wrong. Use the parry-f64 feature, \
-             or a floating origin that keeps the aircraft near the origin.",
-            distance_m / 1000.0,
-            step_m,
-        );
+    if distance_m > F32_POSITION_LIMIT_M && reported.insert(entity) {
+        commands.queue(ReportFdmError(FdmError::FarFromOrigin {
+            entity,
+            distance_m,
+        }));
     }
 }

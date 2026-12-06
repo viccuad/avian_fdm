@@ -22,6 +22,7 @@
 //! always agree.
 
 use crate::_bevy::*;
+use crate::error::{FdmError, ReportFdmError};
 use avian3d::math::{RVector, Real, ToF32Precision};
 use avian3d::prelude::{ConstantLinearAcceleration, Gravity, GravityScale, Position};
 use bevy_math::DVec3;
@@ -63,7 +64,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// The Avian [`Gravity`] resource is one vector for all bodies, so it cannot
 /// point to the center for each body. Set it to zero. Otherwise, the marked
-/// bodies get both gravities, and the crate warns once. Bodies without
+/// bodies get both gravities, and the crate reports
+/// [`FdmError::PlanetWithGravity`]. Bodies without
 /// `PlanetGravity` then have no gravity.
 ///
 /// ```rust,no_run
@@ -184,10 +186,9 @@ pub struct PlanetGravity;
 /// body.
 ///
 /// With a `PlanetResource`, the global `Gravity` must be zero. Otherwise, the
-/// marked bodies get both, and the system warns once.
+/// marked bodies get both. [`report_planet_with_gravity`] reports that case.
 pub(crate) fn update_planet_gravity(
     planet: Option<Res<PlanetResource>>,
-    gravity: Res<Gravity>,
     mut bodies: Query<
         (
             &Position,
@@ -203,15 +204,33 @@ pub(crate) fn update_planet_gravity(
         }
         return;
     };
-    if gravity.0 != Vec3::ZERO {
-        warn_once!(
-            "A PlanetResource exists, but the Avian Gravity resource is not zero. Bodies \
-             with PlanetGravity get both. Insert Gravity::ZERO."
-        );
-    }
     for (pos, scale, mut acceleration) in &mut bodies {
         let scale = scale.map_or(1.0, |s| s.0);
         acceleration.0 = planet.gravity_at(pos.0) * scale;
+    }
+}
+
+/// Reports [`FdmError::PlanetWithGravity`] if a [`PlanetResource`] exists and
+/// the Avian [`Gravity`] is not zero.
+///
+/// The system runs in `Last` and acts only in a frame where one of the two
+/// resources changed, because the problem does not change between changes.
+/// `Last` is the schedule of all other FDM checks. It runs once for each
+/// frame, also in a frame with no physics step, and after all commands of the
+/// frame. Thus, an application can insert both resources in any order in the
+/// same frame without a false error.
+pub(crate) fn report_planet_with_gravity(
+    planet: Option<Res<PlanetResource>>,
+    gravity: Res<Gravity>,
+    mut commands: Commands,
+) {
+    let Some(planet) = planet else {
+        return;
+    };
+    if (planet.is_changed() || gravity.is_changed()) && gravity.0 != Vec3::ZERO {
+        commands.queue(ReportFdmError(FdmError::PlanetWithGravity {
+            gravity: gravity.0,
+        }));
     }
 }
 

@@ -328,3 +328,187 @@ fn a_changed_coefficient_runs_the_check_again() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(matches!(errors[0].0, FdmError::InvalidAeroZone { .. }));
 }
+
+// Runtime checks
+
+fn spawn_aero_zone_with_cl(app: &mut App, root: Entity, cl: AeroCoeff) -> Entity {
+    let world = app.world_mut();
+    let zone = world
+        .spawn((
+            AeroZone {
+                cl,
+                cd: AeroCoeff::Scalar(0.05),
+                area_m2: 1.0,
+                chord_m: 1.0,
+                ..Default::default()
+            },
+            Transform::default(),
+            ChildOf(root),
+        ))
+        .id();
+    world.spawn((Collider::cuboid(0.5, 0.5, 0.5), ChildOf(zone)));
+    zone
+}
+
+fn spawn_engine_zone(app: &mut App, root: Entity, max_thrust_n: f32) -> Entity {
+    let world = app.world_mut();
+    let zone = world
+        .spawn((
+            EngineZone {
+                max_thrust_n,
+                ..Default::default()
+            },
+            Transform::default(),
+            ChildOf(root),
+        ))
+        .id();
+    world.spawn((Collider::cuboid(0.5, 0.5, 0.5), ChildOf(zone)));
+    zone
+}
+
+fn recorded(f: impl Fn(&FdmError) -> bool) -> Vec<(FdmError, Severity)> {
+    common::take_errors()
+        .into_iter()
+        .filter(|(error, _)| f(error))
+        .collect()
+}
+
+#[test]
+fn planet_with_gravity_is_reported_once() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    let gravity = Vec3::new(0.0, -9.81, 0.0);
+    app.insert_resource(PlanetResource::earth())
+        .insert_resource(Gravity(gravity));
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(
+        recorded(|e| matches!(e, FdmError::PlanetWithGravity { .. })),
+        vec![(FdmError::PlanetWithGravity { gravity }, Severity::Panic)]
+    );
+}
+
+#[test]
+fn planet_with_zero_gravity_is_not_reported() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    app.insert_resource(PlanetResource::earth());
+    run(&mut app);
+    assert_eq!(common::take_errors(), vec![]);
+}
+
+#[test]
+fn a_gravity_change_after_the_planet_is_reported() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    app.insert_resource(PlanetResource::earth());
+    run(&mut app);
+    let gravity = Vec3::new(0.0, -9.81, 0.0);
+    app.insert_resource(Gravity(gravity));
+    run(&mut app);
+    assert_eq!(
+        recorded(|e| matches!(e, FdmError::PlanetWithGravity { .. })),
+        vec![(FdmError::PlanetWithGravity { gravity }, Severity::Panic)]
+    );
+}
+
+#[test]
+fn non_finite_aero_force_is_reported_once_for_each_zone() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    let root = spawn_root(&mut app);
+    let bad = spawn_aero_zone_with_cl(&mut app, root, AeroCoeff::Scalar(f32::NAN));
+    spawn_aero_zone_with_cl(&mut app, root, AeroCoeff::Scalar(0.5));
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(
+        recorded(|e| matches!(e, FdmError::NonFiniteAeroForce { .. })),
+        vec![(
+            FdmError::NonFiniteAeroForce { entity: bad },
+            Severity::Error
+        )]
+    );
+    let root_force = app
+        .world()
+        .get::<ConstantForce>(root)
+        .expect("ConstantForce")
+        .0;
+    assert!(
+        root_force.is_finite() && root_force != Vec3::ZERO,
+        "the other zone must keep its force: {root_force:?}"
+    );
+}
+
+#[test]
+fn non_finite_thrust_is_reported_once_for_each_engine() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    let root = spawn_root(&mut app);
+    let bad = spawn_engine_zone(&mut app, root, f32::NAN);
+    spawn_engine_zone(&mut app, root, 1000.0);
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(
+        recorded(|e| matches!(e, FdmError::NonFiniteThrust { .. })),
+        vec![(FdmError::NonFiniteThrust { entity: bad }, Severity::Error)]
+    );
+    let root_force = app
+        .world()
+        .get::<ConstantForce>(root)
+        .expect("ConstantForce")
+        .0;
+    assert!(
+        root_force.is_finite() && root_force != Vec3::ZERO,
+        "the other engine must keep its thrust: {root_force:?}"
+    );
+}
+
+const FAR_M: f32 = 200_000.0;
+
+fn spawn_root_at(app: &mut App, x_m: f32) -> Entity {
+    app.world_mut()
+        .spawn(AircraftCoreBundle {
+            transform: Transform::from_xyz(x_m, 0.0, 0.0),
+            ..Default::default()
+        })
+        .id()
+}
+
+#[cfg(not(feature = "f64"))]
+#[test]
+fn aircraft_far_from_the_origin_is_reported_once_for_each_root() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    let far = spawn_root_at(&mut app, FAR_M);
+    spawn_root_at(&mut app, 0.0);
+    for _ in 0..5 {
+        app.update();
+    }
+    let errors = recorded(|e| matches!(e, FdmError::FarFromOrigin { .. }));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let (error, severity) = &errors[0];
+    assert_eq!(*severity, Severity::Warning);
+    match error {
+        FdmError::FarFromOrigin { entity, distance_m } => {
+            assert_eq!(*entity, far);
+            assert!(*distance_m > 0.9 * FAR_M, "{distance_m}");
+        }
+        other => panic!("unexpected error {other:?}"),
+    }
+}
+
+#[cfg(feature = "f64")]
+#[test]
+fn aircraft_far_from_the_origin_is_not_reported_in_an_f64_build() {
+    let _guard = common::serial();
+    let mut app = test_app();
+    spawn_root_at(&mut app, FAR_M);
+    run(&mut app);
+    assert_eq!(
+        recorded(|e| matches!(e, FdmError::FarFromOrigin { .. })),
+        vec![]
+    );
+}

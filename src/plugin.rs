@@ -38,7 +38,7 @@ use crate::aerodynamics::compute_aero_forces;
 use crate::atmosphere::update_atmosphere;
 use crate::error::{FdmError, ReportFdmError, ZoneKind};
 use crate::kinematics::update_flight_state;
-use crate::planet::update_planet_gravity;
+use crate::planet::{report_planet_with_gravity, update_planet_gravity};
 use crate::propulsion::compute_engine_zone_forces;
 use crate::wind_tunnel::hold_flow;
 
@@ -153,6 +153,7 @@ impl Plugin for AircraftFdmPlugin {
                 report_zones_without_transform,
                 report_invalid_roots,
                 report_invalid_aero_zones,
+                report_planet_with_gravity,
             ),
         );
     }

@@ -1127,7 +1127,6 @@ pub(crate) mod _bevy {
     pub(crate) use bevy_ecs::prelude::*;
     #[cfg(feature = "debug-plugin")]
     pub(crate) use bevy_gizmos::prelude::*;
-    pub(crate) use bevy_log::warn_once;
     pub(crate) use bevy_math::prelude::*;
     pub(crate) use bevy_reflect::prelude::*;
     pub(crate) use bevy_transform::prelude::*;
