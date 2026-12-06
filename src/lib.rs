@@ -35,10 +35,11 @@
 //!     - [Collider strategy](#collider-strategy)
 //! 12. [Reading Simulation Output](#reading-simulation-output)
 //! 13. [Validating an Aircraft Model](#validating-an-aircraft-model)
-//! 14. [Data Flow](#data-flow)
-//! 15. [Numeric Precision](#numeric-precision)
-//! 16. [Feature Flags](#feature-flags)
-//! 17. [Further Reading](#further-reading)
+//! 14. [Error Handling](#error-handling)
+//! 15. [Data Flow](#data-flow)
+//! 16. [Numeric Precision](#numeric-precision)
+//! 17. [Feature Flags](#feature-flags)
+//! 18. [Further Reading](#further-reading)
 //!
 //! ---
 //!
@@ -807,6 +808,52 @@
 //! (Datcom, wind-tunnel or flight-test data, or a JSBSim model), measure them
 //! with the headless wind tunnel in [`wind_tunnel`]. See its documentation
 //! for more information.
+//!
+//! ---
+//!
+//! ## Error Handling
+//!
+//! The crate reports each problem in the model or the setup as an
+//! [`FdmError`](crate::error::FdmError) in a Bevy `BevyError`. The severity of
+//! the `BevyError` comes from [`FdmError::severity`](crate::error::FdmError::severity).
+//! The error handler of the application decides what happens: panic, log, or
+//! ignore.
+//!
+//! | Variant | Severity |
+//! |---|---|
+//! | `ZoneWithoutTransform` | `Panic` |
+//!
+//! The default Bevy handler (`match_severity`) panics for `Severity::Panic`.
+//! A zone without a `Transform` is a mistake in the setup. The FDM skips such
+//! a zone, and the zone makes no force. Insert the `Transform` in the same
+//! frame as the zone. The check runs in `Last`, after all commands of the frame.
+//!
+//! The error handler of Bevy is global for the application. To change the
+//! policy for the FDM errors only, install a handler that calls
+//! `downcast_ref::<FdmError>()`. The handler sends all other errors to
+//! `match_severity`. Do not use `set_error_handler(warn)`, because it changes
+//! the policy for all errors of the application.
+//!
+//! ```rust,no_run
+//! use avian_fdm::prelude::FdmError;
+//! use bevy::ecs::error::{BevyError, ErrorContext, match_severity, warn};
+//! use bevy::prelude::*;
+//!
+//! fn fdm_errors_as_warnings(error: BevyError, ctx: ErrorContext) {
+//!     if error.downcast_ref::<FdmError>().is_some() {
+//!         warn(error, ctx);
+//!     } else {
+//!         match_severity(error, ctx);
+//!     }
+//! }
+//!
+//! fn main() {
+//!     let mut app = App::new();
+//!     // Call this directly after `App::new()`. A second call panics.
+//!     app.set_error_handler(fdm_errors_as_warnings);
+//!     // ... add the plugins and run the app
+//! }
+//! ```
 //!
 //! ---
 //!
