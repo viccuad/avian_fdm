@@ -7,13 +7,11 @@ use std::collections::HashSet;
 
 use super::engine_zone::EngineZone;
 use super::throttle::interp_curve;
+use crate::atmosphere::RHO0;
 use crate::components::{
     get_remaining, AtmosphereState, ControlInputs, Failure, FlightState, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
-
-/// Standard air density at sea level (kg/m³).
-pub(super) const RHO_0: f32 = 1.225;
 
 /// Calculates the thrust of each engine zone and writes it to its `ZoneForce`.
 ///
@@ -101,7 +99,7 @@ pub(crate) fn engine_thrust_world(
     let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
 
     // 2. Gagg-Ferrar altitude correction.
-    let density_ratio = (density_kgm3 / RHO_0).max(0.0);
+    let density_ratio = (density_kgm3 / RHO0).max(0.0);
 
     // 3. Thrust decay with speed, for fixed-pitch propellers.
     let speed_factor = if let Some(v_zero) = engine.zero_thrust_speed_ms {
@@ -165,7 +163,7 @@ mod tests {
 
     #[test]
     fn sea_level_full_throttle_static_gives_max_thrust_along_the_axis() {
-        let t = thrust(&engine(), FULL_THROTTLE, RHO_0, STATIC_MS, INTACT);
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, STATIC_MS, INTACT);
         assert_close(t, Vec3::X * MAX_THRUST_N);
     }
 
@@ -175,7 +173,7 @@ mod tests {
         // The exponent of the module docs: T = T_max * ... * (rho / rho_0)^0.7.
         let density_exponent = 0.7;
         let t = thrust(&engine(), FULL_THROTTLE, density_kgm3, STATIC_MS, INTACT);
-        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO_0).powf(density_exponent);
+        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO0).powf(density_exponent);
         assert_close(t, Vec3::X * expected_n);
     }
 
@@ -185,7 +183,7 @@ mod tests {
         let t = thrust(
             &engine(),
             FULL_THROTTLE,
-            RHO_0,
+            RHO0,
             0.5 * ZERO_THRUST_SPEED_MS,
             INTACT,
         );
@@ -194,20 +192,14 @@ mod tests {
 
     #[test]
     fn zero_thrust_speed_gives_zero_thrust() {
-        let t = thrust(
-            &engine(),
-            FULL_THROTTLE,
-            RHO_0,
-            ZERO_THRUST_SPEED_MS,
-            INTACT,
-        );
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, ZERO_THRUST_SPEED_MS, INTACT);
         assert_eq!(t, Vec3::ZERO);
     }
 
     #[test]
     fn detached_engine_gives_zero_thrust() {
         let detached = 0.0;
-        let t = thrust(&engine(), FULL_THROTTLE, RHO_0, STATIC_MS, detached);
+        let t = thrust(&engine(), FULL_THROTTLE, RHO0, STATIC_MS, detached);
         assert_eq!(t, Vec3::ZERO);
     }
 
@@ -216,8 +208,8 @@ mod tests {
         let over_throttle = 1.5;
         let e = engine();
         assert_eq!(
-            thrust(&e, over_throttle, RHO_0, STATIC_MS, INTACT),
-            thrust(&e, FULL_THROTTLE, RHO_0, STATIC_MS, INTACT)
+            thrust(&e, over_throttle, RHO0, STATIC_MS, INTACT),
+            thrust(&e, FULL_THROTTLE, RHO0, STATIC_MS, INTACT)
         );
     }
 
@@ -228,7 +220,7 @@ mod tests {
             ..engine()
         };
         assert_eq!(
-            thrust(&e, FULL_THROTTLE, RHO_0, STATIC_MS, INTACT),
+            thrust(&e, FULL_THROTTLE, RHO0, STATIC_MS, INTACT),
             Vec3::ZERO
         );
     }
@@ -240,7 +232,7 @@ mod tests {
         let t = engine_thrust_world(
             &engine(),
             FULL_THROTTLE,
-            RHO_0,
+            RHO0,
             STATIC_MS,
             INTACT,
             body_to_world,

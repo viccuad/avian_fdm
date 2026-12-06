@@ -9,5 +9,6 @@ pub(crate) mod resources;
 pub(crate) mod systems;
 
 pub(crate) use isa::sutherland_viscosity;
+pub(crate) use isa::RHO0;
 pub use resources::WindResource;
 pub(crate) use systems::update_atmosphere;
