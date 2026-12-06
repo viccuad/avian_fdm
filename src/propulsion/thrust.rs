@@ -1,4 +1,4 @@
-//! System that calculates the engine thrust (Gagg-Ferrar altitude model).
+//! System that calculates the engine thrust.
 
 use crate::_bevy::*;
 use avian3d::math::{ToF32Precision, ToRealPrecision};
@@ -12,6 +12,15 @@ use crate::components::{
     get_remaining, AtmosphereState, ControlInputs, Failure, FlightState, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
+
+/// Exponent of the density ratio in the thrust: T ~ (rho / rho_0)^0.7.
+///
+/// It is not the Gagg-Farrar formula. The module docs of `propulsion` compare
+/// the two.
+const DENSITY_EXPONENT: f32 = sourced!(
+    0.7,
+    "Estimate: first avian_fdm design (2026-03), no published source; not validated"
+);
 
 /// Calculates the thrust of each engine zone and writes it to its `ZoneForce`.
 ///
@@ -98,7 +107,7 @@ pub(crate) fn engine_thrust_world(
     let throttle = throttle.clamp(0.0, 1.0);
     let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
 
-    // 2. Gagg-Ferrar altitude correction.
+    // 2. Altitude correction.
     let density_ratio = (density_kgm3 / RHO0).max(0.0);
 
     // 3. Thrust decay with speed, for fixed-pitch propellers.
@@ -109,8 +118,11 @@ pub(crate) fn engine_thrust_world(
         1.0
     };
 
-    let thrust_n =
-        engine.max_thrust_n * remaining * thrust_fraction * density_ratio.powf(0.7) * speed_factor;
+    let thrust_n = engine.max_thrust_n
+        * remaining
+        * thrust_fraction
+        * density_ratio.powf(DENSITY_EXPONENT)
+        * speed_factor;
 
     // 4. Turns the thrust axis from the body frame to world space.
     body_to_world * (engine.thrust_axis_body.normalize_or_zero() * thrust_n)
@@ -170,10 +182,8 @@ mod tests {
     #[test]
     fn lower_density_scales_thrust_by_the_density_ratio_power() {
         let density_kgm3 = 0.9;
-        // The exponent of the module docs: T = T_max * ... * (rho / rho_0)^0.7.
-        let density_exponent = 0.7;
         let t = thrust(&engine(), FULL_THROTTLE, density_kgm3, STATIC_MS, INTACT);
-        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO0).powf(density_exponent);
+        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO0).powf(DENSITY_EXPONENT);
         assert_close(t, Vec3::X * expected_n);
     }
 
