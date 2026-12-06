@@ -6,11 +6,16 @@
 
 use bevy_math::{Quat, Vec3};
 
+use super::induced_drag::apply_induced_drag;
 use super::local_angles::zone_flow_angles;
-use super::{evaluate_zone_coefficients, zone_force_world, zone_rate_corrected_angles, Wrench};
+use super::{
+    damping_torque, evaluate_zone_coefficients, zone_force_world, zone_rate_corrected_angles,
+    Wrench,
+};
 use crate::atmosphere::sutherland_viscosity;
 use crate::components::{
-    AeroZone, AircraftGeometry, AtmosphereState, ControlInputs, FlightState, LodDamping,
+    AeroZone, AircraftGeometry, AtmosphereState, ControlInputs, FlightState, InducedDrag,
+    LodDamping,
 };
 use crate::kinematics::MIN_AIRSPEED_MS;
 use crate::math::velocity_unit_from_angles;
@@ -188,4 +193,45 @@ pub(crate) fn zone_wrench(
         cl_x_area: coeffs.cl * zone.area_m2,
         ac_body,
     })
+}
+
+/// Steps 4 and 5, once for each aircraft.
+///
+/// `sum` is the sum of the wrenches of the zones and the engines: the force in
+/// world orientation, and the torque about the CG in world orientation.
+/// `total_cl_x_area` is the sum of [`ZoneWrench::cl_x_area`] of the zones with
+/// a force. The function adds the induced drag if `induced_drag` is present.
+/// It adds the LOD damping torque if `step.lod_damping` is present and the
+/// torque is finite. The result has the same frame and reference point as
+/// `sum`.
+pub(crate) fn finish_aircraft_wrench(
+    step: &AeroStep,
+    sum: Wrench,
+    total_cl_x_area: f32,
+    induced_drag: Option<&InducedDrag>,
+) -> Wrench {
+    let mut total = sum;
+
+    // Step 4: induced drag.
+    if let Some(id) = induced_drag {
+        total.force += apply_induced_drag(
+            id,
+            total_cl_x_area,
+            step.geo.wing_area_m2,
+            step.geo.wing_span_m,
+            step.flight.dynamic_pressure_pa,
+            step.vel_body_unit,
+            step.body_to_world,
+        );
+    }
+
+    // Step 5: LOD damping (mutually exclusive with step 0).
+    if let Some(lod) = step.lod_damping {
+        let damp = damping_torque(step.flight, lod, step.geo, step.body_to_world);
+        if damp.is_finite() {
+            total.torque += damp;
+        }
+    }
+
+    total
 }

@@ -52,9 +52,8 @@ use crate::components::{
 };
 use crate::error::{FdmError, ReportFdmError};
 
-use aircraft::{zone_wrench, AeroStep, ZoneOutcome};
+use aircraft::{finish_aircraft_wrench, zone_wrench, AeroStep, ZoneOutcome};
 use engine_coupling::engine_wrench;
-use induced_drag::apply_induced_drag;
 
 /// Force and torque.
 ///
@@ -172,28 +171,8 @@ pub(crate) fn compute_aero_forces(
             }
         }
 
-        // Step 4: induced drag.
-        if let Some(id) = induced_drag {
-            sum.force += apply_induced_drag(
-                id,
-                total_cl_x_area,
-                geo.wing_area_m2,
-                geo.wing_span_m,
-                flight.dynamic_pressure_pa,
-                step.vel_body_unit,
-                step.body_to_world,
-            );
-        }
-
-        // Step 5: LOD damping (mutually exclusive with step 0).
-        if let Some(lod) = lod_damping {
-            let damp = damping_torque(flight, lod, geo, step.body_to_world);
-            if damp.is_finite() {
-                sum.torque += damp;
-            }
-        }
-
-        cf.0 = sum.force;
-        ct.0 = sum.torque;
+        let total = finish_aircraft_wrench(&step, sum, total_cl_x_area, induced_drag);
+        cf.0 = total.force;
+        ct.0 = total.torque;
     }
 }
