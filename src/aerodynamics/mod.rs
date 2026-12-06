@@ -26,6 +26,7 @@
 //!
 //! The module of each step documents the physics of that step.
 
+pub(crate) mod aircraft;
 pub(crate) mod coefficients;
 pub(crate) mod damping;
 pub(crate) mod engine_coupling;
@@ -50,12 +51,10 @@ use crate::components::{
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
-use crate::kinematics::MIN_AIRSPEED_MS;
-use crate::math::velocity_unit_from_angles;
 
+use aircraft::{zone_wrench, AeroStep, ZoneOutcome};
 use engine_coupling::engine_wrench;
 use induced_drag::apply_induced_drag;
-use local_angles::zone_flow_angles;
 
 /// Force and torque.
 ///
@@ -127,28 +126,9 @@ pub(crate) fn compute_aero_forces(
         cf.0 = Vec3::ZERO;
         ct.0 = Vec3::ZERO;
 
-        if flight.airspeed_ms < MIN_AIRSPEED_MS {
+        let Some(step) = AeroStep::new(flight, atm, geo, ctrl, rot.0, com.0, lod_damping) else {
             continue;
-        }
-
-        let alpha = flight.alpha_rad;
-        let beta = flight.beta_rad;
-        let qbar = flight.dynamic_pressure_pa;
-        let v = flight.airspeed_ms;
-        let p = flight.p_rads;
-        let q = flight.q_rads;
-        let r = flight.r_rads;
-        let s = geo.wing_area_m2;
-        let b = geo.wing_span_m;
-
-        let mu = crate::atmosphere::sutherland_viscosity(atm.temperature_k);
-        let rho = atm.density_kgm3;
-
-        let body_to_world = rot.0;
-        let com_body = com.0;
-
-        let vel_body_unit_global = velocity_unit_from_angles(alpha, beta);
-        let use_lod = lod_damping.is_some();
+        };
 
         let mut total_cl_x_area: f32 = 0.0;
         let mut sum = Wrench::default();
@@ -159,97 +139,35 @@ pub(crate) fn compute_aero_forces(
             {
                 *zone_force = ZoneForce::default();
 
-                let remaining = get_remaining(opt_failure);
-                if remaining <= 0.0 {
-                    continue;
-                }
-
-                let zone_body_from_cg = zone_transform.translation - com_body;
-                let zone_q = zone_transform.rotation;
-
-                // Step 0: local alpha and beta for the zone (skipped in LOD mode).
-                let (alpha_local, beta_local, vel_zone_unit_local, zone_to_world) = if use_lod {
-                    (alpha, beta, vel_body_unit_global, body_to_world)
-                } else {
-                    let (alpha_zone, beta_zone) = zone_flow_angles(zone_q, vel_body_unit_global);
-                    let (al, bl) = zone_rate_corrected_angles(
-                        alpha_zone,
-                        beta_zone,
-                        p,
-                        q,
-                        r,
-                        zone_body_from_cg.x,
-                        zone_body_from_cg.y,
-                        v,
-                    );
-                    (
-                        al,
-                        bl,
-                        velocity_unit_from_angles(al, bl),
-                        body_to_world * zone_q,
-                    )
-                };
-
-                // Step 1: coefficient evaluation.
-                let re_zone = if zone.chord_m > 0.0 {
-                    rho * v * zone.chord_m / mu
-                } else {
-                    0.0
-                };
-                let coeffs = evaluate_zone_coefficients(
+                match zone_wrench(
+                    &step,
                     zone,
-                    ctrl,
-                    alpha_local,
-                    beta_local,
-                    re_zone,
-                    qbar,
-                    remaining,
-                );
-
-                // Step 2: force and torque in world space.
-                let wf = zone_force_world(
-                    &coeffs,
-                    qbar,
-                    zone.area_m2,
-                    b,
-                    zone.chord_m,
-                    alpha_local,
-                    vel_zone_unit_local,
-                    zone_to_world,
-                );
-
-                if !wf.force.is_finite() || !wf.torque.is_finite() {
-                    if reported.insert(zone_entity) {
-                        commands.queue(ReportFdmError(FdmError::NonFiniteAeroForce {
-                            entity: zone_entity,
-                        }));
+                    zone_transform.translation,
+                    zone_transform.rotation,
+                    get_remaining(opt_failure),
+                ) {
+                    ZoneOutcome::Detached => {}
+                    ZoneOutcome::NonFinite => {
+                        if reported.insert(zone_entity) {
+                            commands.queue(ReportFdmError(FdmError::NonFiniteAeroForce {
+                                entity: zone_entity,
+                            }));
+                        }
                     }
-                    continue;
+                    ZoneOutcome::Force(zw) => {
+                        zone_force.force = zw.wrench.force;
+                        zone_force.world_point =
+                            (pos.0 + (step.body_to_world * zw.ac_body).real()).f32();
+                        total_cl_x_area += zw.cl_x_area;
+                        sum += zw.wrench;
+                    }
                 }
-
-                let force = wf.force;
-                let torque = wf.torque;
-                let ac_body = zone_transform.translation + zone.ac_offset;
-                // The arm is calculated in body frame and then rotated. A
-                // difference of two world positions loses precision far from
-                // the origin.
-                let ac_from_cg_world = body_to_world * (ac_body - com_body);
-
-                zone_force.force = force;
-                zone_force.world_point = (pos.0 + (body_to_world * ac_body).real()).f32();
-
-                total_cl_x_area += coeffs.cl * zone.area_m2;
-                sum += Wrench {
-                    force,
-                    torque: ac_from_cg_world.cross(force) + torque,
-                };
                 continue;
             }
 
             // Step 3: adds the thrust of the engine zone.
             if let Ok((zf, engine_transform)) = engine_zone_query.get(child) {
-                let arm_world = body_to_world * (engine_transform.translation - com_body);
-                sum += engine_wrench(zf.force, arm_world);
+                sum += engine_wrench(zf.force, step.arm_world(engine_transform.translation));
                 continue;
             }
         }
@@ -259,17 +177,17 @@ pub(crate) fn compute_aero_forces(
             sum.force += apply_induced_drag(
                 id,
                 total_cl_x_area,
-                s,
-                b,
-                qbar,
-                vel_body_unit_global,
-                body_to_world,
+                geo.wing_area_m2,
+                geo.wing_span_m,
+                flight.dynamic_pressure_pa,
+                step.vel_body_unit,
+                step.body_to_world,
             );
         }
 
         // Step 5: LOD damping (mutually exclusive with step 0).
         if let Some(lod) = lod_damping {
-            let damp = damping_torque(flight, lod, geo, body_to_world);
+            let damp = damping_torque(flight, lod, geo, step.body_to_world);
             if damp.is_finite() {
                 sum.torque += damp;
             }
