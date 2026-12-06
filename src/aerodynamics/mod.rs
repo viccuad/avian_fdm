@@ -1,18 +1,22 @@
 //! Aerodynamic force pipeline.
 //!
 //! The pipeline has small, documented, pure functions. Each function does one
-//! step of the aerodynamic calculation. The Bevy system
-//! [`compute_aero_forces`] calls them in this order:
+//! step of the aerodynamic calculation. The functions of [`aircraft`] call the
+//! steps for one zone and for one aircraft. The Bevy system
+//! [`compute_aero_forces`] reads the components, calls [`aircraft`], and
+//! writes the results:
 //!
 //! ```text
 //! For each aircraft root entity:
-//!   For each AeroZone child:
-//!     0. zone_rate_corrected_angles    - local alpha and beta of the zone, from the body rates
+//!   AeroStep::new                      - values for all zones; None below MIN_AIRSPEED_MS
+//!   For each AeroZone child, zone_wrench:
+//!     0. zone_flow_angles              - alpha and beta in the zone frame (dihedral, sweep)
+//!        zone_rate_corrected_angles    - add the body rates at the zone position
 //!     1. evaluate_zone_coefficients    - evaluate the CL, CD, ... tables, apply scaling and damage
 //!     2. zone_force_world              - turn the stability-frame forces into the world frame
 //!   For each EngineZone child:
 //!     3. engine_wrench                 - the thrust and the torque from its moment arm
-//!   Once per aircraft:
+//!   Once per aircraft, finish_aircraft_wrench:
 //!     4. induced_drag                  - full-aircraft CD_i = CL^2 / (pi * e * AR)
 //!     5. damping_torque (LOD fallback) - only when LodDamping is present
 //! ```
