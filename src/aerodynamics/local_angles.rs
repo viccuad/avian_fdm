@@ -110,20 +110,7 @@ pub(crate) fn zone_rate_corrected_angles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aerodynamics::coefficients::evaluate_zone_coefficients;
-    use crate::aerodynamics::world_forces::zone_force_world;
-    use crate::components::aero_coeff::AeroCoeff;
-    use crate::components::{AeroZone, ControlInputs};
     use crate::math::velocity_unit_from_angles;
-
-    fn neutral_controls() -> ControlInputs {
-        ControlInputs {
-            elevator: 0.0,
-            aileron: 0.0,
-            rudder: 0.0,
-            throttle: 0.0,
-        }
-    }
 
     const EPS: f32 = 1e-5;
 
@@ -261,54 +248,6 @@ mod tests {
             (alpha_stbd - alpha_body - expected_delta).abs() < 5e-4,
             "asymmetry should be near Γ·sin(β) ≈ {expected_delta:.5}, got {:.5}",
             alpha_stbd - alpha_body
-        );
-    }
-
-    /// Emergent roll damping: symmetric zones at ±y produce differential lift
-    /// under roll rate that opposes the roll — no explicit derivative needed.
-    #[test]
-    fn emergent_roll_damping_from_symmetric_zones() {
-        let zone = AeroZone {
-            cl: AeroCoeff::Table1D {
-                breakpoints: vec![-0.5, 0.5],
-                values: vec![-2.5, 2.5],
-            },
-            cd: AeroCoeff::Scalar(0.0),
-            ..Default::default()
-        };
-        let ctrl = neutral_controls();
-        let alpha: f32 = 0.1;
-        let v: f32 = 50.0;
-        let p: f32 = 1.0;
-        let re = 1e6;
-        let qbar = 1500.0;
-
-        let (al_r, bl_r) = zone_rate_corrected_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, 4.0, v);
-        let cr = evaluate_zone_coefficients(&zone, &ctrl, al_r, bl_r, re, qbar, 1.0);
-
-        let (al_l, bl_l) = zone_rate_corrected_angles(alpha, 0.0, p, 0.0, 0.0, 0.0, -4.0, v);
-        let cl_coeffs = evaluate_zone_coefficients(&zone, &ctrl, al_l, bl_l, re, qbar, 1.0);
-
-        assert!(
-            cr.cl > cl_coeffs.cl,
-            "starboard tip should have higher CL: {:.3} vs {:.3}",
-            cr.cl,
-            cl_coeffs.cl
-        );
-
-        let b2w = Quat::IDENTITY;
-        let vel_r = velocity_unit_from_angles(al_r, bl_r);
-        let vel_l = velocity_unit_from_angles(al_l, bl_l);
-        let wf_r = zone_force_world(&cr, qbar, 16.0, 10.0, 1.6, al_r, vel_r, b2w);
-        let wf_l = zone_force_world(&cl_coeffs, qbar, 16.0, 10.0, 1.6, al_l, vel_l, b2w);
-
-        let arm_r = Vec3::new(0.0, 4.0, 0.0);
-        let arm_l = Vec3::new(0.0, -4.0, 0.0);
-        let net_roll = arm_r.cross(wf_r.force).x + arm_l.cross(wf_l.force).x;
-
-        assert!(
-            net_roll < 0.0,
-            "emergent roll damping should oppose p>0, net = {net_roll:.2} N·m"
         );
     }
 }

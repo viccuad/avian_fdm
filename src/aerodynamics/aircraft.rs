@@ -235,3 +235,240 @@ pub(crate) fn finish_aircraft_wrench(
 
     total
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atmosphere::isa::atmosphere_at;
+    use crate::components::aero_coeff::AeroCoeff;
+
+    const EPS: f32 = 1e-4;
+    const AIRSPEED_MS: f32 = 50.0;
+    const QBAR_PA: f32 = 1500.0;
+    const ALPHA_RAD: f32 = 0.1;
+    const ZONE_AREA_M2: f32 = 4.0;
+    const ZONE_CHORD_M: f32 = 1.6;
+    const INTACT: f32 = 1.0;
+
+    fn flight(p_rads: f32) -> FlightState {
+        FlightState {
+            alpha_rad: ALPHA_RAD,
+            airspeed_ms: AIRSPEED_MS,
+            dynamic_pressure_pa: QBAR_PA,
+            p_rads,
+            ..Default::default()
+        }
+    }
+
+    fn geo() -> AircraftGeometry {
+        AircraftGeometry {
+            wing_area_m2: 16.0,
+            wing_span_m: 10.0,
+            chord_m: ZONE_CHORD_M,
+        }
+    }
+
+    fn lifting_zone() -> AeroZone {
+        AeroZone {
+            cl: AeroCoeff::Table1D {
+                breakpoints: vec![-0.5, 0.5],
+                values: vec![-2.5, 2.5],
+            },
+            cd: AeroCoeff::Scalar(0.0),
+            area_m2: ZONE_AREA_M2,
+            chord_m: ZONE_CHORD_M,
+            ..Default::default()
+        }
+    }
+
+    fn step<'a>(
+        flight: &'a FlightState,
+        geo: &'a AircraftGeometry,
+        ctrl: &'a ControlInputs,
+        lod_damping: Option<&'a LodDamping>,
+    ) -> AeroStep<'a> {
+        AeroStep::new(
+            flight,
+            &atmosphere_at(0.0),
+            geo,
+            ctrl,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            lod_damping,
+        )
+        .expect("the airspeed is above the minimum")
+    }
+
+    fn force_of(outcome: ZoneOutcome) -> ZoneWrench {
+        match outcome {
+            ZoneOutcome::Force(zw) => zw,
+            ZoneOutcome::Detached => panic!("expected a force, got Detached"),
+            ZoneOutcome::NonFinite => panic!("expected a force, got NonFinite"),
+        }
+    }
+
+    #[test]
+    fn zero_airspeed_gives_no_step() {
+        let still = FlightState::default();
+        let (geo, ctrl) = (geo(), ControlInputs::default());
+        let atm = atmosphere_at(0.0);
+        let step = AeroStep::new(&still, &atm, &geo, &ctrl, Quat::IDENTITY, Vec3::ZERO, None);
+        assert!(step.is_none());
+    }
+
+    #[test]
+    fn detached_zone_makes_no_force() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let detached = 0.0;
+        let outcome = zone_wrench(&step, &lifting_zone(), Vec3::ZERO, Quat::IDENTITY, detached);
+        assert!(matches!(outcome, ZoneOutcome::Detached));
+    }
+
+    #[test]
+    fn nan_coefficient_gives_non_finite() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let zone = AeroZone {
+            cl: AeroCoeff::Scalar(f32::NAN),
+            ..lifting_zone()
+        };
+        let outcome = zone_wrench(&step, &zone, Vec3::ZERO, Quat::IDENTITY, INTACT);
+        assert!(matches!(outcome, ZoneOutcome::NonFinite));
+    }
+
+    /// A zone with its aerodynamic center at the CG, and no moment
+    /// coefficients, makes a force and no torque.
+    #[test]
+    fn zone_at_cg_without_moment_gives_zero_torque() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let zw = force_of(zone_wrench(
+            &step,
+            &lifting_zone(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            INTACT,
+        ));
+        assert!(zw.wrench.force.length() > EPS);
+        assert!(
+            zw.wrench.torque.length() < EPS,
+            "torque {:?}",
+            zw.wrench.torque
+        );
+    }
+
+    /// In LOD mode, the zones use the alpha of the aircraft. Thus, a zone
+    /// rotation does not change the force. Without LOD, it does.
+    #[test]
+    fn lod_mode_ignores_the_zone_rotation() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let lod = LodDamping {
+            cl_p: 0.0,
+            cm_q: 0.0,
+            cn_r: 0.0,
+        };
+        let incidence = Quat::from_rotation_y(0.05);
+        let force = |step: &AeroStep, rotation| {
+            force_of(zone_wrench(
+                step,
+                &lifting_zone(),
+                Vec3::ZERO,
+                rotation,
+                INTACT,
+            ))
+            .wrench
+            .force
+        };
+
+        let lod_step = step(&flight, &geo, &ctrl, Some(&lod));
+        assert_eq!(
+            force(&lod_step, incidence),
+            force(&lod_step, Quat::IDENTITY)
+        );
+
+        let zone_step = step(&flight, &geo, &ctrl, None);
+        assert!((force(&zone_step, incidence) - force(&zone_step, Quat::IDENTITY)).length() > EPS);
+    }
+
+    /// Emergent roll damping: two symmetric zones at +-y make different lift
+    /// under a roll rate. The difference opposes the roll, with no explicit
+    /// derivative.
+    #[test]
+    fn emergent_roll_damping_from_symmetric_zones() {
+        let roll_rate_rads = 1.0;
+        let (flight, geo, ctrl) = (flight(roll_rate_rads), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let half_span_m = 4.0;
+        let zone_at = |y_m: f32| {
+            force_of(zone_wrench(
+                &step,
+                &lifting_zone(),
+                Vec3::new(0.0, y_m, 0.0),
+                Quat::IDENTITY,
+                INTACT,
+            ))
+        };
+        let starboard = zone_at(half_span_m);
+        let port = zone_at(-half_span_m);
+
+        assert!(
+            starboard.cl_x_area > port.cl_x_area,
+            "the down-going starboard tip has more CL: {:.3} vs {:.3}",
+            starboard.cl_x_area,
+            port.cl_x_area
+        );
+        let net_roll = starboard.wrench.torque.x + port.wrench.torque.x;
+        assert!(
+            net_roll < 0.0,
+            "emergent roll damping must oppose p > 0, net = {net_roll:.2} N*m"
+        );
+    }
+
+    #[test]
+    fn finish_without_induced_drag_and_lod_returns_the_sum() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let sum = Wrench {
+            force: Vec3::new(1.0, 2.0, 3.0),
+            torque: Vec3::new(-4.0, 5.0, -6.0),
+        };
+        let total_cl_x_area = 8.0;
+        assert_eq!(
+            finish_aircraft_wrench(&step, sum, total_cl_x_area, None),
+            sum
+        );
+    }
+
+    /// With CL > 0, the induced drag opposes the velocity (body +X here).
+    #[test]
+    fn finish_adds_induced_drag_against_the_velocity() {
+        let (flight, geo, ctrl) = (flight(0.0), geo(), ControlInputs::default());
+        let step = step(&flight, &geo, &ctrl, None);
+        let induced_drag = InducedDrag { oswald_factor: 0.8 };
+        let total_cl_x_area = 8.0;
+        let total = finish_aircraft_wrench(
+            &step,
+            Wrench::default(),
+            total_cl_x_area,
+            Some(&induced_drag),
+        );
+        let along_velocity = total.force.dot(step.vel_body_unit);
+        assert!(along_velocity < 0.0, "force {:?}", total.force);
+        assert_eq!(total.torque, Vec3::ZERO);
+    }
+
+    #[test]
+    fn finish_lod_damping_opposes_the_roll_rate() {
+        let roll_rate_rads = 1.0;
+        let (flight, geo, ctrl) = (flight(roll_rate_rads), geo(), ControlInputs::default());
+        let lod = LodDamping {
+            cl_p: sourced!(-0.45, "Nelson 1998, Table B1: typical Cl_p"),
+            cm_q: 0.0,
+            cn_r: 0.0,
+        };
+        let step = step(&flight, &geo, &ctrl, Some(&lod));
+        let total = finish_aircraft_wrench(&step, Wrench::default(), 0.0, None);
+        assert!(total.torque.x < 0.0, "torque {:?}", total.torque);
+    }
+}
