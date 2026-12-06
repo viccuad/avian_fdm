@@ -126,7 +126,7 @@ when the `f64` feature is on. The FDM never subtracts two world positions:
 it calculates moment arms in the body frame, relative to the center of mass.
 Thus, it keeps its precision far from the origin. Use `parry-f64` when aircraft
 fly more than about 100 km from the world origin. In an `f32` build, the crate
-warns when this happens.
+reports `FdmError::FarFromOrigin` when this happens.
 
 Fast bodies that pass through each other are a time-step problem, not a
 precision problem. Refer to the "Numeric Precision" section of the crate
