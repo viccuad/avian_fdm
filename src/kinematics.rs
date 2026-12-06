@@ -171,3 +171,144 @@ fn report_if_far_from_origin(
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atmosphere::isa::atmosphere_at;
+    use std::f32::consts::FRAC_PI_2;
+
+    const EPS: f32 = 1e-5;
+    const AIRSPEED_MS: f32 = 50.0;
+    const ALTITUDE_M: f32 = 0.0;
+
+    fn sea_level() -> AtmosphereState {
+        atmosphere_at(ALTITUDE_M)
+    }
+
+    fn still_air(rotation: Quat, velocity_world: Vec3) -> FlightState {
+        flight_state(
+            &FlightState::default(),
+            rotation,
+            velocity_world,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            &sea_level(),
+            ALTITUDE_M,
+        )
+    }
+
+    #[test]
+    fn level_flight_along_body_x_has_zero_angles() {
+        let fs = still_air(Quat::IDENTITY, Vec3::X * AIRSPEED_MS);
+        assert!(fs.alpha_rad.abs() < EPS, "alpha {}", fs.alpha_rad);
+        assert!(fs.beta_rad.abs() < EPS, "beta {}", fs.beta_rad);
+        assert!((fs.airspeed_ms - AIRSPEED_MS).abs() < EPS);
+    }
+
+    #[test]
+    fn body_z_velocity_gives_alpha() {
+        let w_ms: f32 = 5.0;
+        let fs = still_air(Quat::IDENTITY, Vec3::new(AIRSPEED_MS, 0.0, w_ms));
+        assert!(fs.alpha_rad > 0.0);
+        assert!((fs.alpha_rad - w_ms.atan2(AIRSPEED_MS)).abs() < EPS);
+        assert!(fs.beta_rad.abs() < EPS);
+    }
+
+    #[test]
+    fn body_y_velocity_gives_positive_beta() {
+        let v_ms: f32 = 4.0;
+        let fs = still_air(Quat::IDENTITY, Vec3::new(AIRSPEED_MS, v_ms, 0.0));
+        assert!(fs.beta_rad > 0.0);
+        assert!((fs.beta_rad - v_ms.atan2(AIRSPEED_MS)).abs() < EPS);
+        assert!(fs.alpha_rad.abs() < EPS);
+    }
+
+    #[test]
+    fn velocity_is_turned_into_the_body_frame() {
+        let rotation = Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.2);
+        let vel_body = Vec3::new(AIRSPEED_MS, 3.0, 5.0);
+        let rotated = still_air(rotation, rotation * vel_body);
+        let expected = still_air(Quat::IDENTITY, vel_body);
+        assert!((rotated.alpha_rad - expected.alpha_rad).abs() < EPS);
+        assert!((rotated.beta_rad - expected.beta_rad).abs() < EPS);
+    }
+
+    /// The wind is the velocity of the air mass. A head wind moves against the
+    /// aircraft.
+    #[test]
+    fn head_wind_increases_airspeed_and_tail_wind_decreases_it() {
+        let wind_speed_ms = 10.0;
+        let velocity_world = Vec3::X * AIRSPEED_MS;
+        let with_wind = |wind_world| {
+            flight_state(
+                &FlightState::default(),
+                Quat::IDENTITY,
+                velocity_world,
+                Vec3::ZERO,
+                wind_world,
+                &sea_level(),
+                ALTITUDE_M,
+            )
+        };
+        let head = with_wind(-Vec3::X * wind_speed_ms);
+        let tail = with_wind(Vec3::X * wind_speed_ms);
+        assert!((head.airspeed_ms - (AIRSPEED_MS + wind_speed_ms)).abs() < EPS);
+        assert!((tail.airspeed_ms - (AIRSPEED_MS - wind_speed_ms)).abs() < EPS);
+    }
+
+    #[test]
+    fn dynamic_pressure_and_mach_follow_the_atmosphere() {
+        let atm = sea_level();
+        let fs = still_air(Quat::IDENTITY, Vec3::X * AIRSPEED_MS);
+        let qbar_pa = 0.5 * atm.density_kgm3 * AIRSPEED_MS * AIRSPEED_MS;
+        let mach = AIRSPEED_MS / atm.speed_of_sound_ms;
+        assert!((fs.dynamic_pressure_pa - qbar_pa).abs() <= EPS * qbar_pa);
+        assert!((fs.mach - mach).abs() < EPS);
+    }
+
+    #[test]
+    fn body_rates_are_the_world_angular_velocity_in_the_body_frame() {
+        let rotation = Quat::from_rotation_z(FRAC_PI_2);
+        let omega_body = Vec3::new(0.1, -0.2, 0.3);
+        let fs = flight_state(
+            &FlightState::default(),
+            rotation,
+            Vec3::X * AIRSPEED_MS,
+            rotation * omega_body,
+            Vec3::ZERO,
+            &sea_level(),
+            ALTITUDE_M,
+        );
+        assert!((fs.p_rads - omega_body.x).abs() < EPS, "p {}", fs.p_rads);
+        assert!((fs.q_rads - omega_body.y).abs() < EPS, "q {}", fs.q_rads);
+        assert!((fs.r_rads - omega_body.z).abs() < EPS, "r {}", fs.r_rads);
+    }
+
+    #[test]
+    fn zero_airspeed_keeps_the_previous_angles() {
+        let prev = FlightState {
+            alpha_rad: 0.1,
+            beta_rad: -0.05,
+            mach: 0.2,
+            dynamic_pressure_pa: 1000.0,
+            ..Default::default()
+        };
+        let omega_world = Vec3::new(0.0, 0.5, 0.0);
+        let fs = flight_state(
+            &prev,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            omega_world,
+            Vec3::ZERO,
+            &sea_level(),
+            ALTITUDE_M,
+        );
+        assert_eq!(fs.alpha_rad, prev.alpha_rad);
+        assert_eq!(fs.beta_rad, prev.beta_rad);
+        assert_eq!(fs.mach, prev.mach);
+        assert_eq!(fs.dynamic_pressure_pa, 0.0);
+        assert_eq!(fs.airspeed_ms, 0.0);
+        assert_eq!(fs.q_rads, omega_world.y);
+    }
+}
