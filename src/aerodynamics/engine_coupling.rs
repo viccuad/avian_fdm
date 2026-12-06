@@ -1,29 +1,29 @@
-//! Adds the engine-zone forces to the totals of the aircraft root entity.
+//! Step 3: the force and torque of one engine zone about the CG.
 //!
 //! In each physics step, `compute_engine_zone_forces` (in `propulsion/`)
 //! calculates the engine thrust. It writes the thrust into a
-//! [`crate::components::ZoneForce`] on each engine child entity. This module
-//! reads these values. It adds them, and the torque from their moment arm, to
-//! the force and torque totals of the root entity.
+//! [`crate::components::ZoneForce`] on each engine child entity. The
+//! aerodynamic system reads these values and adds the wrench of each engine
+//! to the totals of the root entity.
 
 use bevy_math::Vec3;
 
-use crate::components::ZoneForce;
+use super::Wrench;
 
-/// Adds the thrust of one engine zone to the root force and torque.
+/// Force and torque of one engine zone.
 ///
 /// `arm_world` goes from the CG of the aircraft to the engine, in world
-/// orientation. If an engine is not on the centerline and the thrust is
-/// asymmetric, the engine makes a yawing moment.
-pub(super) fn accumulate_engine_force(
-    zf: &ZoneForce,
-    arm_world: Vec3,
-    total_force: &mut Vec3,
-    total_torque: &mut Vec3,
-) {
-    if zf.force != Vec3::ZERO {
-        *total_force += zf.force;
-        *total_torque += arm_world.cross(zf.force);
+/// orientation. The torque is about the CG, in world orientation. If an
+/// engine is not on the centerline and the thrust is asymmetric, the engine
+/// makes a yawing moment. An engine with zero thrust gives a zero wrench.
+#[inline]
+pub(super) fn engine_wrench(thrust_world: Vec3, arm_world: Vec3) -> Wrench {
+    if thrust_world == Vec3::ZERO {
+        return Wrench::default();
+    }
+    Wrench {
+        force: thrust_world,
+        torque: arm_world.cross(thrust_world),
     }
 }
 
@@ -31,44 +31,38 @@ pub(super) fn accumulate_engine_force(
 mod tests {
     use super::*;
 
-    fn thrust(force: Vec3) -> ZoneForce {
-        ZoneForce {
-            force,
-            world_point: Vec3::ZERO,
-        }
-    }
+    const EPS: f32 = 1e-5;
+    const THRUST: Vec3 = Vec3::new(500.0, 0.0, 0.0);
 
-    /// On-centre engine produces pure thrust, no torque.
+    /// An engine at the CG makes thrust and no torque.
     #[test]
     fn engine_at_cg_no_moment() {
-        let zf = thrust(Vec3::new(500.0, 0.0, 0.0));
-        let (mut f, mut t) = (Vec3::ZERO, Vec3::ZERO);
-        accumulate_engine_force(&zf, Vec3::ZERO, &mut f, &mut t);
-        assert!((f - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-5);
-        assert!(t.length() < 1e-5, "on-axis engine must not produce torque");
-    }
-
-    /// Starboard off-centre engine produces nose-left yaw torque.
-    #[test]
-    fn engine_offset_right_produces_yaw_torque() {
-        let zf = thrust(Vec3::new(500.0, 0.0, 0.0));
-        let (mut f, mut t) = (Vec3::ZERO, Vec3::ZERO);
-        accumulate_engine_force(&zf, Vec3::new(0.0, 2.0, 0.0), &mut f, &mut t);
-        // arm = (0, 2, 0), thrust = (500, 0, 0), torque = (0, 0, -1000)
+        let w = engine_wrench(THRUST, Vec3::ZERO);
+        assert!((w.force - THRUST).length() < EPS);
         assert!(
-            (t.z - (-1000.0)).abs() < 1e-4,
-            "starboard engine → nose-left yaw, got z={}",
-            t.z
+            w.torque.length() < EPS,
+            "on-axis engine must not produce torque"
         );
     }
 
-    /// Zero-force engine short-circuits: totals unchanged.
+    /// An engine to the right of the CG makes a nose-left yaw torque.
     #[test]
-    fn engine_zero_force_no_accumulation() {
-        let zf = thrust(Vec3::ZERO);
-        let (mut f, mut t) = (Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 50.0, 0.0));
-        accumulate_engine_force(&zf, Vec3::new(0.0, 5.0, 0.0), &mut f, &mut t);
-        assert!((f - Vec3::new(100.0, 0.0, 0.0)).length() < 1e-5);
-        assert!((t - Vec3::new(0.0, 50.0, 0.0)).length() < 1e-5);
+    fn engine_offset_right_produces_yaw_torque() {
+        let arm_world = Vec3::new(0.0, 2.0, 0.0);
+        let w = engine_wrench(THRUST, arm_world);
+        // arm = (0, 2, 0), thrust = (500, 0, 0), torque = (0, 0, -1000)
+        let expected_torque = Vec3::new(0.0, 0.0, -1000.0);
+        assert!(
+            (w.torque - expected_torque).length() < EPS,
+            "starboard engine gives nose-left yaw, got {:?}",
+            w.torque
+        );
+    }
+
+    /// An engine with no thrust adds nothing, also with a non-finite arm.
+    #[test]
+    fn engine_zero_force_gives_zero_wrench() {
+        let arm_world = Vec3::new(0.0, f32::NAN, 0.0);
+        assert_eq!(engine_wrench(Vec3::ZERO, arm_world), Wrench::default());
     }
 }

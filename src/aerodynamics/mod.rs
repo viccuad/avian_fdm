@@ -11,7 +11,7 @@
 //!     1. evaluate_zone_coefficients    - evaluate the CL, CD, ... tables, apply scaling and damage
 //!     2. zone_force_world              - turn the stability-frame forces into the world frame
 //!   For each EngineZone child:
-//!     3. accumulate_engine_force       - add the thrust and the torque from its moment arm
+//!     3. engine_wrench                 - the thrust and the torque from its moment arm
 //!   Once per aircraft:
 //!     4. induced_drag                  - full-aircraft CD_i = CL^2 / (pi * e * AR)
 //!     5. damping_torque (LOD fallback) - only when LodDamping is present
@@ -53,7 +53,7 @@ use crate::error::{FdmError, ReportFdmError};
 use crate::kinematics::MIN_AIRSPEED_MS;
 use crate::math::velocity_unit_from_angles;
 
-use engine_coupling::accumulate_engine_force;
+use engine_coupling::engine_wrench;
 use induced_drag::apply_induced_drag;
 use local_angles::zone_flow_angles;
 
@@ -67,6 +67,14 @@ pub(crate) struct Wrench {
     pub force: Vec3,
     /// Torque (N*m).
     pub torque: Vec3,
+}
+
+impl std::ops::AddAssign for Wrench {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        self.force += rhs.force;
+        self.torque += rhs.torque;
+    }
 }
 
 /// Bevy system that runs the aerodynamic pipeline in each physics step.
@@ -143,8 +151,7 @@ pub(crate) fn compute_aero_forces(
         let use_lod = lod_damping.is_some();
 
         let mut total_cl_x_area: f32 = 0.0;
-        let mut total_force = Vec3::ZERO;
-        let mut total_torque = Vec3::ZERO;
+        let mut sum = Wrench::default();
 
         for child in children.iter() {
             if let Ok((zone_entity, zone, zone_transform, mut zone_force, opt_failure)) =
@@ -232,22 +239,24 @@ pub(crate) fn compute_aero_forces(
                 zone_force.world_point = (pos.0 + (body_to_world * ac_body).real()).f32();
 
                 total_cl_x_area += coeffs.cl * zone.area_m2;
-                total_force += force;
-                total_torque += ac_from_cg_world.cross(force) + torque;
+                sum += Wrench {
+                    force,
+                    torque: ac_from_cg_world.cross(force) + torque,
+                };
                 continue;
             }
 
             // Step 3: adds the thrust of the engine zone.
             if let Ok((zf, engine_transform)) = engine_zone_query.get(child) {
                 let arm_world = body_to_world * (engine_transform.translation - com_body);
-                accumulate_engine_force(zf, arm_world, &mut total_force, &mut total_torque);
+                sum += engine_wrench(zf.force, arm_world);
                 continue;
             }
         }
 
         // Step 4: induced drag.
         if let Some(id) = induced_drag {
-            total_force += apply_induced_drag(
+            sum.force += apply_induced_drag(
                 id,
                 total_cl_x_area,
                 s,
@@ -262,11 +271,11 @@ pub(crate) fn compute_aero_forces(
         if let Some(lod) = lod_damping {
             let damp = damping_torque(flight, lod, geo, body_to_world);
             if damp.is_finite() {
-                total_torque += damp;
+                sum.torque += damp;
             }
         }
 
-        cf.0 = total_force;
-        ct.0 = total_torque;
+        cf.0 = sum.force;
+        ct.0 = sum.torque;
     }
 }
