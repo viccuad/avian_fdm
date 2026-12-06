@@ -3,17 +3,22 @@
 //! Verifies that `resolve_airfoil_names` correctly populates AeroZone fields
 //! from the AirfoilLibrary at spawn time.
 
+mod common;
+
 use avian3d::prelude::*;
 use avian_fdm::airfoil::{AirfoilData, RegisterAirfoil};
 use avian_fdm::components::aero_coeff::AeroCoeff;
 use avian_fdm::components::{AeroZone, AeroZoneBundle};
 use avian_fdm::plugin::AircraftFdmPlugin;
+use avian_fdm::prelude::FdmError;
+use bevy::ecs::error::Severity;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 
 fn make_app() -> App {
     let mut app = App::new();
+    app.set_error_handler(common::record);
     app.add_plugins(MinimalPlugins)
         .add_plugins(bevy::transform::TransformPlugin)
         .add_plugins(bevy::asset::AssetPlugin::default())
@@ -36,6 +41,7 @@ fn read_zone(app: &mut App) -> AeroZone {
 /// Placeholder cl/cd are overwritten when airfoil_name matches a library entry.
 #[test]
 fn placeholder_fields_resolved_from_library() {
+    let _guard = common::serial();
     let mut app = make_app();
     app.register_airfoil(
         "TestFoil",
@@ -76,6 +82,7 @@ fn placeholder_fields_resolved_from_library() {
 /// Explicit (non-Placeholder) cl is NOT overwritten by the resolution system.
 #[test]
 fn explicit_field_not_overwritten() {
+    let _guard = common::serial();
     let mut app = make_app();
     app.register_airfoil(
         "TestFoil",
@@ -112,6 +119,7 @@ fn explicit_field_not_overwritten() {
 /// Absent cl is NOT overwritten (Absent means intentionally no data).
 #[test]
 fn absent_field_not_overwritten() {
+    let _guard = common::serial();
     let mut app = make_app();
     app.register_airfoil(
         "TestFoil",
@@ -146,6 +154,7 @@ fn absent_field_not_overwritten() {
 /// Empty airfoil_name: no resolution, no warning, fields stay as-is.
 #[test]
 fn empty_airfoil_name_skipped() {
+    let _guard = common::serial();
     let mut app = make_app();
 
     app.world_mut().spawn(AeroZoneBundle {
@@ -169,19 +178,23 @@ fn empty_airfoil_name_skipped() {
     );
 }
 
-/// Unknown airfoil name: fields stay Placeholder (and a warn_once fires).
+/// Unknown airfoil name: fields stay Placeholder, and the FDM reports the name.
 #[test]
 fn unknown_airfoil_name_leaves_placeholder() {
+    let _guard = common::serial();
     let mut app = make_app();
 
-    app.world_mut().spawn(AeroZoneBundle {
-        zone: AeroZone {
-            airfoil_name: "ThisDoesNotExist".into(),
+    let entity = app
+        .world_mut()
+        .spawn(AeroZoneBundle {
+            zone: AeroZone {
+                airfoil_name: "ThisDoesNotExist".into(),
+                ..Default::default()
+            },
+            collider: Collider::cuboid(1.0, 0.1, 1.0),
             ..Default::default()
-        },
-        collider: Collider::cuboid(1.0, 0.1, 1.0),
-        ..Default::default()
-    });
+        })
+        .id();
 
     app.update();
     app.update();
@@ -192,11 +205,31 @@ fn unknown_airfoil_name_leaves_placeholder() {
         AeroCoeff::Placeholder,
         "cl should stay Placeholder for unknown airfoil"
     );
+    assert_eq!(
+        common::take_errors(),
+        vec![
+            (
+                FdmError::UnknownAirfoil {
+                    entity,
+                    airfoil: "ThisDoesNotExist".into()
+                },
+                Severity::Panic
+            ),
+            (
+                FdmError::PlaceholderCoefficient {
+                    entity,
+                    fields: vec!["cl".into(), "cd".into()]
+                },
+                Severity::Warning
+            ),
+        ]
+    );
 }
 
 /// Explicitly registered airfoil resolves on zone spawn.
 #[test]
 fn registered_airfoil_resolves() {
+    let _guard = common::serial();
     let mut app = make_app();
 
     // Register a hand-built airfoil (no builtins exist; callers always register).

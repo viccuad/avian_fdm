@@ -667,8 +667,8 @@ mod tests {
     #[test]
     fn validate_flags_placeholder_cl() {
         // AeroCoeff::validate does not report Placeholder as an error. It is a
-        // valid sentinel for "no model yet", and it gives a warning at
-        // runtime, not at parse time. Thus, AirfoilData::validate returns an
+        // valid sentinel for "no model yet", and the plugin reports it
+        // at runtime, not at parse time. Thus, AirfoilData::validate returns an
         // empty list for a default airfoil (Placeholder cl and cd, Absent cm).
         let foil = AirfoilData::default();
         let issues = foil.validate("placeholder_foil");

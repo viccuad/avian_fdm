@@ -3,12 +3,14 @@
 use crate::_bevy::*;
 use avian3d::math::{ToF32Precision, ToRealPrecision};
 use avian3d::prelude::{Position, Rotation};
+use std::collections::HashSet;
 
 use super::engine_zone::EngineZone;
 use super::throttle::interp_curve;
 use crate::components::{
     get_remaining, AtmosphereState, ControlInputs, Failure, FlightState, ZoneForce,
 };
+use crate::error::{FdmError, ReportFdmError};
 
 /// Standard air density at sea level (kg/m³).
 pub(super) const RHO_0: f32 = 1.225;
@@ -22,9 +24,14 @@ pub(super) const RHO_0: f32 = 1.225;
 /// It runs before `compute_aero_forces`, which adds the thrust to the root entity.
 /// The attitude comes from the Avian [`Rotation`] of the root entity, because
 /// `GlobalTransform` would be one step old during `BroadPhase`.
+///
+/// If the thrust is not finite, the system uses zero for that engine and
+/// continues with the other engines. It reports [`FdmError::NonFiniteThrust`]
+/// once for each engine, not in each step.
 #[allow(clippy::type_complexity)]
 pub(crate) fn compute_engine_zone_forces(
     mut engine_query: Query<(
+        Entity,
         &EngineZone,
         &Transform,
         &ChildOf,
@@ -38,8 +45,11 @@ pub(crate) fn compute_engine_zone_forces(
         &Position,
         &Rotation,
     )>,
+    mut commands: Commands,
+    mut reported: Local<HashSet<Entity>>,
 ) {
-    for (engine, engine_transform, child_of, mut zone_force, opt_failure) in engine_query.iter_mut()
+    for (entity, engine, engine_transform, child_of, mut zone_force, opt_failure) in
+        engine_query.iter_mut()
     {
         *zone_force = ZoneForce::default();
 
@@ -79,7 +89,9 @@ pub(crate) fn compute_engine_zone_forces(
         let thrust_world = q * (engine.thrust_axis_body.normalize_or_zero() * thrust_n);
 
         if !thrust_world.is_finite() {
-            warn_once!("Non-finite thrust force, zeroed");
+            if reported.insert(entity) {
+                commands.queue(ReportFdmError(FdmError::NonFiniteThrust { entity }));
+            }
             continue;
         }
 

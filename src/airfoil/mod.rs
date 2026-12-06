@@ -47,8 +47,9 @@
 //!
 //! For fast iteration or for simple flat-plate approximations, you can write the coefficients
 //! directly. A field that is [`crate::components::aero_coeff::AeroCoeff::Absent`] gives zero with
-//! no warning. A field that is [`crate::components::aero_coeff::AeroCoeff::Placeholder`] emits a
-//! warning at runtime, so that you see that it has no data yet.
+//! no error. A field that is [`crate::components::aero_coeff::AeroCoeff::Placeholder`] gives zero
+//! and reports [`crate::error::FdmError::PlaceholderCoefficient`], so that you see that it has no
+//! data yet.
 //!
 //! ```rust,no_run
 //! # use avian_fdm::prelude::*;

@@ -2,6 +2,7 @@
 
 use crate::_bevy::*;
 use crate::components::aero_coeff::AeroCoeff;
+use crate::error::{FdmError, ReportFdmError};
 
 use super::library::AirfoilLibrary;
 use super::types::AirfoilData;
@@ -49,21 +50,27 @@ impl RegisterAirfoil for App {
 /// the matching library data. It never replaces an explicit
 /// (non-`Placeholder`) field.
 ///
-/// If the library does not contain the name, it emits a `warn_once!`.
+/// If the library does not contain the name, it reports
+/// [`FdmError::UnknownAirfoil`] for that zone. The zone keeps its
+/// `Placeholder` fields.
 pub fn resolve_airfoil_names(
+    mut commands: Commands,
     library: Res<AirfoilLibrary>,
-    mut zones: Query<&mut crate::components::AeroZone, Added<crate::components::AeroZone>>,
+    mut zones: Query<
+        (Entity, &mut crate::components::AeroZone),
+        Added<crate::components::AeroZone>,
+    >,
 ) {
-    for mut zone in &mut zones {
+    for (entity, mut zone) in &mut zones {
         if zone.airfoil_name.is_empty() {
             continue;
         }
         let name = zone.airfoil_name.clone();
         let Some(data) = library.lookup(&name) else {
-            warn_once!(
-                "AeroZone references unknown airfoil \"{name}\". \
-                 Register it via App::register_airfoil() before spawning zones."
-            );
+            commands.queue(ReportFdmError(FdmError::UnknownAirfoil {
+                entity,
+                airfoil: name,
+            }));
             continue;
         };
         if matches!(zone.cl, AeroCoeff::Placeholder) {

@@ -42,16 +42,23 @@ use crate::_bevy::*;
 use avian3d::math::{ToF32Precision, ToRealPrecision};
 use avian3d::prelude::{ComputedCenterOfMass, ConstantForce, ConstantTorque, Position, Rotation};
 
+use std::collections::HashSet;
+
 use crate::components::EngineZone;
 use crate::components::{
     get_remaining, AeroZone, AircraftGeometry, AtmosphereState, ControlInputs, Failure,
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
+use crate::error::{FdmError, ReportFdmError};
 
 use engine_coupling::accumulate_engine_force;
 use induced_drag::apply_induced_drag;
 
 /// Bevy system that runs the aerodynamic pipeline in each physics step.
+///
+/// If the force or torque of a zone is not finite, the system uses zero for
+/// that zone and continues with the other zones. It reports
+/// [`FdmError::NonFiniteAeroForce`] once for each zone, not in each step.
 #[allow(clippy::type_complexity)]
 pub(crate) fn compute_aero_forces(
     mut root_query: Query<(
@@ -68,8 +75,16 @@ pub(crate) fn compute_aero_forces(
         Option<&LodDamping>,
         Option<&InducedDrag>,
     )>,
-    mut zone_query: Query<(&AeroZone, &Transform, &mut ZoneForce, Option<&Failure>)>,
+    mut zone_query: Query<(
+        Entity,
+        &AeroZone,
+        &Transform,
+        &mut ZoneForce,
+        Option<&Failure>,
+    )>,
     engine_zone_query: Query<(&ZoneForce, &Transform), (With<EngineZone>, Without<AeroZone>)>,
+    mut commands: Commands,
+    mut reported: Local<HashSet<Entity>>,
 ) {
     for (
         mut cf,
@@ -119,7 +134,7 @@ pub(crate) fn compute_aero_forces(
         let mut total_torque = Vec3::ZERO;
 
         for child in children.iter() {
-            if let Ok((zone, zone_transform, mut zone_force, opt_failure)) =
+            if let Ok((zone_entity, zone, zone_transform, mut zone_force, opt_failure)) =
                 zone_query.get_mut(child)
             {
                 *zone_force = ZoneForce::default();
@@ -191,7 +206,11 @@ pub(crate) fn compute_aero_forces(
                 );
 
                 if !wf.force.is_finite() || !wf.torque.is_finite() {
-                    warn_once!("Non-finite aero force/torque on zone: zeroed");
+                    if reported.insert(zone_entity) {
+                        commands.queue(ReportFdmError(FdmError::NonFiniteAeroForce {
+                            entity: zone_entity,
+                        }));
+                    }
                     continue;
                 }
 

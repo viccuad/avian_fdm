@@ -35,10 +35,11 @@
 //!     - [Collider strategy](#collider-strategy)
 //! 12. [Reading Simulation Output](#reading-simulation-output)
 //! 13. [Validating an Aircraft Model](#validating-an-aircraft-model)
-//! 14. [Data Flow](#data-flow)
-//! 15. [Numeric Precision](#numeric-precision)
-//! 16. [Feature Flags](#feature-flags)
-//! 17. [Further Reading](#further-reading)
+//! 14. [Error Handling](#error-handling)
+//! 15. [Data Flow](#data-flow)
+//! 16. [Numeric Precision](#numeric-precision)
+//! 17. [Feature Flags](#feature-flags)
+//! 18. [Further Reading](#further-reading)
 //!
 //! ---
 //!
@@ -351,7 +352,8 @@
 //!   for example cargo, or surface vehicles. Then the crate owns their
 //!   `ConstantLinearAcceleration`.
 //! - Set the Avian `Gravity` resource to `Gravity::ZERO`. Otherwise, the marked
-//!   bodies get both gravities, and the crate warns once.
+//!   bodies get both gravities, and the crate reports
+//!   [`FdmError::PlanetWithGravity`](crate::error::FdmError::PlanetWithGravity).
 //!
 //! The gravity model is a point mass. It has no planet rotation, no
 //! flattening (J2), and no Coriolis or centrifugal force.
@@ -810,6 +812,62 @@
 //!
 //! ---
 //!
+//! ## Error Handling
+//!
+//! The crate reports each problem in the model or the setup as an
+//! [`FdmError`](crate::error::FdmError) in a Bevy `BevyError`. The severity of
+//! the `BevyError` comes from [`FdmError::severity`](crate::error::FdmError::severity).
+//! The error handler of the application decides what happens: panic, log, or
+//! ignore.
+//!
+//! | Variant | Severity | Problem |
+//! |---|---|---|
+//! | `ZoneWithoutTransform` | `Panic` | A zone has no `Transform`. The FDM skips it. |
+//! | `RootNotDynamic` | `Panic` | An aircraft root has no `RigidBody::Dynamic`. |
+//! | `InvalidAeroZone` | `Panic` | The tables or dimensions of an `AeroZone` are not valid. |
+//! | `UnknownAirfoil` | `Panic` | An `AeroZone` names an airfoil that is not registered. |
+//! | `PlanetWithGravity` | `Panic` | A `PlanetResource` exists, and the Avian `Gravity` is not zero. |
+//! | `PlaceholderCoefficient` | `Warning` | A coefficient of an `AeroZone` is still `Placeholder`. |
+//! | `NonFiniteAeroForce` | `Error` | The force of a zone is not finite. The FDM uses zero. |
+//! | `NonFiniteThrust` | `Error` | The thrust of an engine zone is not finite. The FDM uses zero. |
+//! | `FarFromOrigin` | `Warning` | In an `f32` build, an aircraft is too far from the origin. |
+//!
+//! The default Bevy handler (`match_severity`) panics for `Severity::Panic`.
+//! A `Panic` problem is a mistake in the setup. For example, a zone without a
+//! `Transform` makes no force. Insert the `Transform` in the same frame as the
+//! zone. The setup checks run in `Last`, after all commands of the frame.
+//! They run in all builds. A change of an `AeroZone` runs the check of the zone
+//! again. The runtime checks report each zone or root once.
+//!
+//! The error handler of Bevy is global for the application. To change the
+//! policy for the FDM errors only, install a handler that calls
+//! `downcast_ref::<FdmError>()`. The handler sends all other errors to
+//! `match_severity`. Do not use `set_error_handler(warn)`, because it changes
+//! the policy for all errors of the application.
+//!
+//! ```rust,no_run
+//! use avian_fdm::prelude::FdmError;
+//! use bevy::ecs::error::{BevyError, ErrorContext, match_severity, warn};
+//! use bevy::prelude::*;
+//!
+//! fn fdm_errors_as_warnings(error: BevyError, ctx: ErrorContext) {
+//!     if error.downcast_ref::<FdmError>().is_some() {
+//!         warn(error, ctx);
+//!     } else {
+//!         match_severity(error, ctx);
+//!     }
+//! }
+//!
+//! fn main() {
+//!     let mut app = App::new();
+//!     // Call this directly after `App::new()`. A second call panics.
+//!     app.set_error_handler(fdm_errors_as_warnings);
+//!     // ... add the plugins and run the app
+//! }
+//! ```
+//!
+//! ---
+//!
 //! ## Data Flow
 //!
 //! ```text
@@ -921,7 +979,9 @@
 //!
 //! **Rule: if an aircraft flies more than 100 km from the world origin, use
 //! the `parry-f64` feature or a floating origin.** In an `f32` build, the
-//! crate warns once when an aircraft passes this limit.
+//! crate reports
+//! [`FdmError::FarFromOrigin`](crate::error::FdmError::FarFromOrigin) once for
+//! each aircraft that passes this limit.
 //!
 //! The reason is Avian, not the FDM math. Avian adds the movement of each
 //! physics step to `Position` in one addition. Far from the origin, `f32`
@@ -939,7 +999,7 @@
 //! from the origin counts, not the distance of the planet center. The default
 //! planet puts sea level at the origin, so `parry-f32` is sufficient. If the
 //! world origin is at the planet center, every aircraft is 6,360 km from the
-//! origin. Then the rule applies, and the warning tells you.
+//! origin. Then the rule applies, and `FdmError::FarFromOrigin` tells you.
 //!
 //! ### Precision is not tunneling
 //!
@@ -1080,7 +1140,6 @@ pub(crate) mod _bevy {
     pub(crate) use bevy_ecs::prelude::*;
     #[cfg(feature = "debug-plugin")]
     pub(crate) use bevy_gizmos::prelude::*;
-    pub(crate) use bevy_log::{warn, warn_once};
     pub(crate) use bevy_math::prelude::*;
     pub(crate) use bevy_reflect::prelude::*;
     pub(crate) use bevy_transform::prelude::*;
@@ -1090,6 +1149,7 @@ pub(crate) mod aerodynamics;
 pub mod airfoil;
 pub(crate) mod atmosphere;
 pub mod components;
+pub mod error;
 // The crate declares this module without the `debug-plugin` gate. Thus,
 // `AircraftFdmPlugin` can call `.register_type::<GizmoShape>()` in all
 // builds, and these components stay scene-serializable when `debug-plugin`
@@ -1115,6 +1175,7 @@ pub mod prelude {
         AtmosphereState, ControlInputs, ControlSurfaceRole, EngineZone, Failure, FlightState,
         GizmoContours, GizmoShape,
     };
+    pub use crate::error::FdmError;
     pub use crate::plugin::AircraftFdmPlugin;
     pub use crate::plugin::AircraftFdmSystems;
     pub use crate::sourced;

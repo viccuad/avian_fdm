@@ -29,13 +29,13 @@ bevy_asset = { version = "0.20", default-features = false }
 bevy_ecs = { version = "0.20", default-features = false }
 bevy_gltf = { version = "0.20", default-features = false }
 bevy_image = { version = "0.20", default-features = false }
-bevy_log = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false }
 bevy_mesh = { version = "0.20", default-features = false }
 bevy_reflect = { version = "0.20", default-features = false }
 bevy_skein = { version = "0.7", default-features = false }
 bevy_transform = { version = "0.20", default-features = false }
 bevy_world_serialization = { version = "0.20", default-features = false }
+thiserror = "2"
 # Source data keeps its source units (lb, in, ft^2, slug*ft^2). The crate converts
 # to the SI f32 values of avian_fdm only where it calls avian_fdm.
 uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
