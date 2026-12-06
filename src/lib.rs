@@ -1090,6 +1090,7 @@ pub(crate) mod aerodynamics;
 pub mod airfoil;
 pub(crate) mod atmosphere;
 pub mod components;
+pub mod error;
 // The crate declares this module without the `debug-plugin` gate. Thus,
 // `AircraftFdmPlugin` can call `.register_type::<GizmoShape>()` in all
 // builds, and these components stay scene-serializable when `debug-plugin`
@@ -1115,6 +1116,7 @@ pub mod prelude {
         AtmosphereState, ControlInputs, ControlSurfaceRole, EngineZone, Failure, FlightState,
         GizmoContours, GizmoShape,
     };
+    pub use crate::error::FdmError;
     pub use crate::plugin::AircraftFdmPlugin;
     pub use crate::plugin::AircraftFdmSystems;
     pub use crate::sourced;
