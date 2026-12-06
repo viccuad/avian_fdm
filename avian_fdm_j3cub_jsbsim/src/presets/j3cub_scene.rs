@@ -23,6 +23,7 @@
 //! The origin of each zone object is the point where its force acts (for a
 //! wing section, the quarter-chord point).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use avian3d::math::ToRealPrecision;
@@ -33,7 +34,6 @@ use bevy_asset::{AssetPlugin, Assets};
 use bevy_ecs::prelude::*;
 use bevy_gltf::GltfPlugin;
 use bevy_image::ImagePlugin;
-use bevy_log::warn_once;
 use bevy_math::Vec3;
 use bevy_mesh::{Mesh, Mesh3d, MeshPlugin, VertexAttributeValues};
 use bevy_reflect::prelude::*;
@@ -74,6 +74,112 @@ const EMBEDDED_PATH: &str = "avian_fdm_j3cub_jsbsim/j3cub_fdm.glb";
 pub struct J3CubReady {
     /// The aircraft entity (with [`J3CubAircraft`]).
     pub entity: Entity,
+}
+
+/// A problem that [`J3CubPlugin`] found in the J3Cub scene. The plugin reports
+/// it through the Bevy error handler, with the same pattern as `FdmError`.
+/// The `Name` of the entity is in the error context.
+///
+/// All problems are mistakes in the Blender file or in the zone tables. Thus,
+/// all have the severity `Severity::Panic`. An application can handle them
+/// with `error.downcast_ref::<J3CubSceneError>()` in its error handler.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum J3CubSceneError {
+    /// A zone collider has no entry in [`j3cub::ZONE_MASSES`].
+    #[error(
+        "Zone collider {entity} has no entry in j3cub::ZONE_MASSES. Give the glTF node the name \
+         of an entry. Avian uses the density mass of the shape."
+    )]
+    MissingZoneMass {
+        /// The collider entity.
+        entity: Entity,
+    },
+    /// A zone collider with a point mass is not below a [`J3CubAircraft`].
+    #[error(
+        "Zone collider {entity} has a point mass, but it is not below a J3CubAircraft. Make the \
+         zone a descendant of the J3CubAircraft root."
+    )]
+    ZoneNotBelowAircraft {
+        /// The collider entity.
+        entity: Entity,
+    },
+    /// The mesh of a zone collider has no `Float32x3` positions.
+    #[error(
+        "The mesh of zone collider {entity} has no Float32x3 positions. Export the mesh from \
+         Blender with vertex positions."
+    )]
+    MeshWithoutPositions {
+        /// The collider entity.
+        entity: Entity,
+    },
+    /// The convex hull of a [`J3CubHullCollider`] mesh failed.
+    #[error(
+        "The convex hull of J3CubHullCollider {entity} failed (flat mesh or too few points). \
+         Give the mesh volume in Blender."
+    )]
+    HullFailed {
+        /// The collider entity.
+        entity: Entity,
+    },
+    /// The mesh of a [`J3CubCapsuleCollider`] is not centred on its origin.
+    #[error(
+        "The mesh of J3CubCapsuleCollider {entity} is not centred on its origin. Centre the mesh \
+         on its origin in Blender."
+    )]
+    CapsuleNotCentred {
+        /// The collider entity.
+        entity: Entity,
+    },
+    /// A [`J3CubZone`] that is not an engine has no area.
+    #[error(
+        "J3CubZone {entity} ({kind:?}) has no area, so it makes no aerodynamic force. Set \
+         area_m2 to a value above zero."
+    )]
+    ZoneWithoutArea {
+        /// The zone entity.
+        entity: Entity,
+        /// The part that the zone represents.
+        kind: J3CubZoneKind,
+    },
+}
+
+impl J3CubSceneError {
+    /// The severity of this problem. All problems are `Severity::Panic`.
+    pub fn severity(&self) -> Severity {
+        Severity::Panic
+    }
+
+    /// The entity that has the problem.
+    pub fn entity(&self) -> Entity {
+        match self {
+            Self::MissingZoneMass { entity }
+            | Self::ZoneNotBelowAircraft { entity }
+            | Self::MeshWithoutPositions { entity }
+            | Self::HullFailed { entity }
+            | Self::CapsuleNotCentred { entity }
+            | Self::ZoneWithoutArea { entity, .. } => *entity,
+        }
+    }
+}
+
+/// Sends one [`J3CubSceneError`] to the Bevy error handler. It adds the `Name`
+/// of the entity to the error, as `ReportFdmError` does.
+struct ReportJ3CubSceneError(J3CubSceneError);
+
+impl Command for ReportJ3CubSceneError {
+    type Out = Result;
+
+    fn apply(self, world: &mut World) -> Result {
+        let name = world
+            .get::<Name>(self.0.entity())
+            .map(|name| format!("Name \"{name}\""));
+        let reported: Result = Err(BevyError::new(self.0.severity(), self.0));
+        match name {
+            Some(name) => reported.with_context(|| name),
+            None => reported,
+        }
+    }
 }
 
 /// A J3Cub aircraft whose zones are not ready yet.
@@ -264,10 +370,9 @@ fn apply_mass_layout(
             Some(mass) => {
                 commands.entity(entity).insert(Mass(mass.kg(*layout)));
             }
-            None => warn_once!(
-                "Zone collider {:?} has no entry in j3cub::ZONE_MASSES. Avian uses its density mass.",
-                name
-            ),
+            None => commands.queue(ReportJ3CubSceneError(J3CubSceneError::MissingZoneMass {
+                entity,
+            })),
         }
         let point_mass = name
             .filter(|_| is_new)
@@ -283,10 +388,9 @@ fn apply_mass_layout(
                     let local = pose.compute_affine().inverse().transform_point3(body_point);
                     commands.entity(entity).insert(CenterOfMass(local));
                 }
-                None => warn_once!(
-                    "Zone collider {:?} is not below a J3CubAircraft. Avian uses the centre of its shape.",
-                    name
-                ),
+                None => commands.queue(ReportJ3CubSceneError(
+                    J3CubSceneError::ZoneNotBelowAircraft { entity },
+                )),
             }
         }
     }
@@ -312,39 +416,44 @@ fn pose_in_aircraft(
     }
 }
 
-/// The vertex positions of a zone mesh, or `None` (with a warning) if the mesh
-/// has no `Float32x3` positions.
-fn zone_mesh_positions<'a>(mesh: &'a Mesh, name: Option<&Name>) -> Option<&'a [[f32; 3]]> {
+/// The vertex positions of a zone mesh, or
+/// [`J3CubSceneError::MeshWithoutPositions`] if the mesh has no `Float32x3`
+/// positions.
+fn zone_mesh_positions(mesh: &Mesh, entity: Entity) -> Result<&[[f32; 3]], J3CubSceneError> {
     match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-        Some(VertexAttributeValues::Float32x3(positions)) => Some(positions),
-        _ => {
-            warn_once!(
-                "Zone collider {:?}: the mesh has no Float32x3 positions.",
-                name.map(Name::as_str)
-            );
-            None
-        }
+        Some(VertexAttributeValues::Float32x3(positions)) => Ok(positions),
+        _ => Err(J3CubSceneError::MeshWithoutPositions { entity }),
     }
 }
 
 /// Inserts the hull collider when the mesh asset is loaded. Apps without
 /// meshes (for example headless tests) have no `Assets<Mesh>`. Then the
 /// system does nothing.
+///
+/// A failed hull leaves the entity without a `Collider`. The system reports
+/// each entity once, not in each frame.
 #[allow(clippy::type_complexity)]
 fn insert_hull_colliders(
     mut commands: Commands,
+    mut reported: Local<HashSet<Entity>>,
     meshes: Option<Res<Assets<Mesh>>>,
-    hulls: Query<(Entity, &Mesh3d, Option<&Name>), (With<J3CubHullCollider>, Without<Collider>)>,
+    hulls: Query<(Entity, &Mesh3d), (With<J3CubHullCollider>, Without<Collider>)>,
 ) {
     let Some(meshes) = meshes else {
         return;
     };
-    for (entity, mesh3d, name) in &hulls {
+    for (entity, mesh3d) in &hulls {
         let Some(mesh) = meshes.get(&mesh3d.0) else {
             continue;
         };
-        let Some(positions) = zone_mesh_positions(mesh, name) else {
-            continue;
+        let positions = match zone_mesh_positions(mesh, entity) {
+            Ok(positions) => positions,
+            Err(error) => {
+                if reported.insert(entity) {
+                    commands.queue(ReportJ3CubSceneError(error));
+                }
+                continue;
+            }
         };
         let points: Vec<_> = positions
             .iter()
@@ -354,24 +463,28 @@ fn insert_hull_colliders(
             Some(collider) => {
                 commands.entity(entity).insert(collider);
             }
-            None => warn_once!(
-                "J3CubHullCollider {:?}: the convex hull failed (flat or too few points).",
-                name.map(Name::as_str)
-            ),
+            None => {
+                if reported.insert(entity) {
+                    commands.queue(ReportJ3CubSceneError(J3CubSceneError::HullFailed {
+                        entity,
+                    }));
+                }
+            }
         }
     }
 }
 
 /// Inserts the capsule collider when the mesh asset is loaded. Apps without
 /// meshes have no `Assets<Mesh>`. Then the system does nothing.
+///
+/// A mesh without positions leaves the entity without a `Collider`. The system
+/// reports each entity once, not in each frame.
 #[allow(clippy::type_complexity)]
 fn insert_capsule_colliders(
     mut commands: Commands,
+    mut reported: Local<HashSet<Entity>>,
     meshes: Option<Res<Assets<Mesh>>>,
-    capsules: Query<
-        (Entity, &Mesh3d, Option<&Name>),
-        (With<J3CubCapsuleCollider>, Without<Collider>),
-    >,
+    capsules: Query<(Entity, &Mesh3d), (With<J3CubCapsuleCollider>, Without<Collider>)>,
 ) {
     // The glTF export stores the positions in f32. A larger offset means that
     // the mesh in Blender is not centred on its origin.
@@ -380,12 +493,18 @@ fn insert_capsule_colliders(
     let Some(meshes) = meshes else {
         return;
     };
-    for (entity, mesh3d, name) in &capsules {
+    for (entity, mesh3d) in &capsules {
         let Some(mesh) = meshes.get(&mesh3d.0) else {
             continue;
         };
-        let Some(positions) = zone_mesh_positions(mesh, name) else {
-            continue;
+        let positions = match zone_mesh_positions(mesh, entity) {
+            Ok(positions) => positions,
+            Err(error) => {
+                if reported.insert(entity) {
+                    commands.queue(ReportJ3CubSceneError(error));
+                }
+                continue;
+            }
         };
         let (min, max) = positions
             .iter()
@@ -395,10 +514,9 @@ fn insert_capsule_colliders(
             });
         let half_extents = (max - min) * 0.5;
         if ((max + min) * 0.5).length() > centre_tolerance_m {
-            warn_once!(
-                "J3CubCapsuleCollider {:?}: the mesh is not centred on its origin.",
-                name.map(Name::as_str)
-            );
+            commands.queue(ReportJ3CubSceneError(J3CubSceneError::CapsuleNotCentred {
+                entity,
+            }));
         }
         let radius = half_extents.x.max(half_extents.z);
         let length = (2.0 * (half_extents.y - radius)).max(0.0);
@@ -478,16 +596,15 @@ fn finish_loading(
 
 fn insert_zone_components(
     mut commands: Commands,
-    zones: Query<(Entity, &J3CubZone, Option<&Name>), Added<J3CubZone>>,
+    zones: Query<(Entity, &J3CubZone), Added<J3CubZone>>,
 ) {
-    for (entity, zone, name) in &zones {
+    for (entity, zone) in &zones {
         let (area, chord) = (zone.area_m2, zone.chord_m);
         if zone.kind != J3CubZoneKind::Engine && area <= 0.0 {
-            warn_once!(
-                "J3CubZone {:?} ({:?}) has no area. It makes no aerodynamic force.",
-                name.map(Name::as_str),
-                zone.kind
-            );
+            commands.queue(ReportJ3CubSceneError(J3CubSceneError::ZoneWithoutArea {
+                entity,
+                kind: zone.kind,
+            }));
         }
         let aero = match zone.kind {
             J3CubZoneKind::Engine => {
