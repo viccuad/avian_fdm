@@ -16,6 +16,7 @@ use crate::atmosphere::WindResource;
 use crate::components::{AtmosphereState, FlightState};
 #[cfg(not(feature = "f64"))]
 use crate::error::{FdmError, ReportFdmError};
+use crate::math::world_to_body;
 use crate::planet::{altitude_m, PlanetResource};
 use avian3d::prelude::{Position, Rotation};
 #[cfg(not(feature = "f64"))]
@@ -28,11 +29,9 @@ pub(crate) const MIN_AIRSPEED_MS: f32 = 1e-4;
 
 /// Updates [`FlightState`] on each aircraft from the velocity and the atmosphere.
 ///
-/// It reads [`avian3d::prelude::LinearVelocity`] and
-/// [`avian3d::prelude::AngularVelocity`], and subtracts the wind from
-/// [`WindResource`] (if present). It turns the result into the body frame
-/// with the Avian [`Rotation`]. Then it calculates alpha, beta, V, qbar,
-/// Mach, and the body rates.
+/// It reads [`avian3d::prelude::LinearVelocity`],
+/// [`avian3d::prelude::AngularVelocity`], the Avian [`Rotation`], and the wind
+/// from [`WindResource`] (if present). Then it calls [`flight_state`].
 ///
 /// The altitude comes from the Avian [`Position`], through
 /// [`crate::planet::altitude_m`]. This is the same value that
@@ -58,8 +57,6 @@ pub(crate) fn update_flight_state(
     #[cfg(not(feature = "f64"))] mut commands: Commands,
     #[cfg(not(feature = "f64"))] mut reported: Local<HashSet<Entity>>,
 ) {
-    use crate::math::world_to_body;
-
     let wind_world = wind.map(|w| w.velocity_world_ms).unwrap_or(Vec3::ZERO);
 
     for (entity, pos, rot, lin_vel, ang_vel, atm, mut fs) in &mut query {
@@ -70,56 +67,78 @@ pub(crate) fn update_flight_state(
 
         let altitude_m = altitude_m(pos, planet.as_deref());
 
-        // Body angular rates: turns the world AngularVelocity into the body frame.
-        let q = rot.0;
-        let av_world = ang_vel.0;
-        let omega_body = q.inverse() * av_world;
-        let p_rads = omega_body.x;
-        let q_rads = omega_body.y;
-        let r_rads = omega_body.z;
+        *fs = flight_state(
+            &fs, rot.0, lin_vel.0, ang_vel.0, wind_world, atm, altitude_m,
+        );
+    }
+}
 
-        // Velocity in world space, relative to the air mass.
-        let vel_world = lin_vel.0 - wind_world;
+/// Calculates the flight state from the rigid-body state, the wind, and the atmosphere.
+///
+/// The function subtracts the wind from the velocity and turns the result into
+/// the body frame with `rotation`. Then it calculates alpha, beta, V, qbar,
+/// Mach, and the body rates p, q, r.
+///
+/// If the airspeed is below [`MIN_AIRSPEED_MS`], alpha and beta are not
+/// defined. The function then keeps alpha, beta, and Mach of `prev`, and sets
+/// qbar to 0.
+pub(crate) fn flight_state(
+    prev: &FlightState,
+    rotation: Quat,
+    linear_velocity_world: Vec3,
+    angular_velocity_world: Vec3,
+    wind_world: Vec3,
+    atm: &AtmosphereState,
+    altitude_m: f32,
+) -> FlightState {
+    let omega_body = rotation.inverse() * angular_velocity_world;
+    let p_rads = omega_body.x;
+    let q_rads = omega_body.y;
+    let r_rads = omega_body.z;
 
-        let airspeed_ms = vel_world.length();
+    // Velocity in world space, relative to the air mass.
+    let vel_world = linear_velocity_world - wind_world;
 
-        // Guard for zero airspeed: skip the derived values, and keep the old FlightState values.
-        if airspeed_ms < MIN_AIRSPEED_MS {
-            fs.airspeed_ms = airspeed_ms;
-            fs.altitude_m = altitude_m;
-            fs.dynamic_pressure_pa = 0.0;
-            fs.p_rads = p_rads;
-            fs.q_rads = q_rads;
-            fs.r_rads = r_rads;
-            continue;
-        }
+    let airspeed_ms = vel_world.length();
 
-        // Turns the velocity into the body frame.
-        let vel_body = world_to_body(q, vel_world);
-
-        // Angle of attack, alpha: atan2(w, u)
-        let u = vel_body.x; // forward
-        let v = vel_body.y; // right
-        let w = vel_body.z; // down
-        let alpha_rad = w.atan2(u);
-
-        // Sideslip angle, beta: atan2(v, sqrt(u^2 + w^2))
-        let beta_rad = v.atan2((u * u + w * w).sqrt());
-
-        let dynamic_pressure_pa = 0.5 * atm.density_kgm3 * airspeed_ms * airspeed_ms;
-        let mach = airspeed_ms / atm.speed_of_sound_ms;
-
-        *fs = FlightState {
-            alpha_rad,
-            beta_rad,
+    if airspeed_ms < MIN_AIRSPEED_MS {
+        return FlightState {
+            alpha_rad: prev.alpha_rad,
+            beta_rad: prev.beta_rad,
             airspeed_ms,
-            mach,
-            dynamic_pressure_pa,
+            mach: prev.mach,
+            dynamic_pressure_pa: 0.0,
             altitude_m,
             p_rads,
             q_rads,
             r_rads,
         };
+    }
+
+    let vel_body = world_to_body(rotation, vel_world);
+
+    // Angle of attack, alpha: atan2(w, u)
+    let u = vel_body.x; // forward
+    let v = vel_body.y; // right
+    let w = vel_body.z; // down
+    let alpha_rad = w.atan2(u);
+
+    // Sideslip angle, beta: atan2(v, sqrt(u^2 + w^2))
+    let beta_rad = v.atan2((u * u + w * w).sqrt());
+
+    let dynamic_pressure_pa = 0.5 * atm.density_kgm3 * airspeed_ms * airspeed_ms;
+    let mach = airspeed_ms / atm.speed_of_sound_ms;
+
+    FlightState {
+        alpha_rad,
+        beta_rad,
+        airspeed_ms,
+        mach,
+        dynamic_pressure_pa,
+        altitude_m,
+        p_rads,
+        q_rads,
+        r_rads,
     }
 }
 
