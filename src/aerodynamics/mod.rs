@@ -50,6 +50,7 @@ use crate::components::{
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
+use crate::kinematics::MIN_AIRSPEED_MS;
 use crate::math::velocity_unit_from_angles;
 
 use engine_coupling::accumulate_engine_force;
@@ -106,7 +107,7 @@ pub(crate) fn compute_aero_forces(
         cf.0 = Vec3::ZERO;
         ct.0 = Vec3::ZERO;
 
-        if flight.airspeed_ms < 1e-4 {
+        if flight.airspeed_ms < MIN_AIRSPEED_MS {
             continue;
         }
 

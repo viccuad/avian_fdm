@@ -21,6 +21,11 @@ use avian3d::prelude::{Position, Rotation};
 #[cfg(not(feature = "f64"))]
 use std::collections::HashSet;
 
+/// Airspeed (m/s) below which the FDM calculates no flow angles and no
+/// aerodynamic forces. Near zero airspeed, the direction of the velocity, and
+/// thus alpha and beta, are not defined.
+pub(crate) const MIN_AIRSPEED_MS: f32 = 1e-4;
+
 /// Updates [`FlightState`] on each aircraft from the velocity and the atmosphere.
 ///
 /// It reads [`avian3d::prelude::LinearVelocity`] and
@@ -79,7 +84,7 @@ pub(crate) fn update_flight_state(
         let airspeed_ms = vel_world.length();
 
         // Guard for zero airspeed: skip the derived values, and keep the old FlightState values.
-        if airspeed_ms < 1e-4 {
+        if airspeed_ms < MIN_AIRSPEED_MS {
             fs.airspeed_ms = airspeed_ms;
             fs.altitude_m = altitude_m;
             fs.dynamic_pressure_pa = 0.0;
