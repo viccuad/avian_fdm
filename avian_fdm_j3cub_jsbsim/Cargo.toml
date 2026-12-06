@@ -13,7 +13,8 @@ categories = ["game-development", "simulation", "science"]
 [features]
 default = ["parry-f32", "debug-plugin"]
 # These features forward to the avian_fdm features of the same name.
-# Enable exactly one of `parry-f32` and `parry-f64`.
+# Enable exactly one of `parry-f32` and `parry-f64`. `f64` is internal:
+# `parry-f64` enables it. Do not enable it alone.
 f64 = ["avian_fdm/f64"]
 parry-f32 = ["avian_fdm/parry-f32"]
 parry-f64 = ["f64", "avian_fdm/parry-f64"]
