@@ -62,31 +62,14 @@ pub(crate) fn compute_engine_zone_forces(
             continue;
         };
 
-        // 1. Throttle position to thrust fraction.
-        let throttle = ctrl.throttle.clamp(0.0, 1.0);
-        let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
-
-        // 2. Gagg-Ferrar altitude correction.
-        let rho = atmos.density_kgm3;
-        let density_ratio = (rho / RHO_0).max(0.0);
-
-        // 3. Thrust decay with speed, for fixed-pitch propellers.
-        let speed_factor = if let Some(v_zero) = engine.zero_thrust_speed_ms {
-            let ratio = flight.airspeed_ms / v_zero;
-            (1.0 - ratio * ratio).max(0.0)
-        } else {
-            1.0
-        };
-
-        let thrust_n = engine.max_thrust_n
-            * remaining
-            * thrust_fraction
-            * density_ratio.powf(0.7)
-            * speed_factor;
-
-        // 4. Turns the thrust axis from the body frame to world space, and writes ZoneForce.
-        let q = rot.0;
-        let thrust_world = q * (engine.thrust_axis_body.normalize_or_zero() * thrust_n);
+        let thrust_world = engine_thrust_world(
+            engine,
+            ctrl.throttle,
+            atmos.density_kgm3,
+            flight.airspeed_ms,
+            remaining,
+            rot.0,
+        );
 
         if !thrust_world.is_finite() {
             if reported.insert(entity) {
@@ -96,8 +79,43 @@ pub(crate) fn compute_engine_zone_forces(
         }
 
         zone_force.force = thrust_world;
-        zone_force.world_point = (pos.0 + (q * engine_transform.translation).real()).f32();
+        zone_force.world_point = (pos.0 + (rot.0 * engine_transform.translation).real()).f32();
     }
+}
+
+/// Thrust vector of one engine zone in world space (N).
+///
+/// `throttle` is the raw control input. The function clamps it to [0, 1].
+/// `remaining` is the health fraction of the engine (1 = intact). The thrust
+/// is zero if the thrust axis is zero.
+pub(crate) fn engine_thrust_world(
+    engine: &EngineZone,
+    throttle: f32,
+    density_kgm3: f32,
+    airspeed_ms: f32,
+    remaining: f32,
+    body_to_world: Quat,
+) -> Vec3 {
+    // 1. Throttle position to thrust fraction.
+    let throttle = throttle.clamp(0.0, 1.0);
+    let thrust_fraction = interp_curve(&engine.throttle_curve, throttle);
+
+    // 2. Gagg-Ferrar altitude correction.
+    let density_ratio = (density_kgm3 / RHO_0).max(0.0);
+
+    // 3. Thrust decay with speed, for fixed-pitch propellers.
+    let speed_factor = if let Some(v_zero) = engine.zero_thrust_speed_ms {
+        let ratio = airspeed_ms / v_zero;
+        (1.0 - ratio * ratio).max(0.0)
+    } else {
+        1.0
+    };
+
+    let thrust_n =
+        engine.max_thrust_n * remaining * thrust_fraction * density_ratio.powf(0.7) * speed_factor;
+
+    // 4. Turns the thrust axis from the body frame to world space.
+    body_to_world * (engine.thrust_axis_body.normalize_or_zero() * thrust_n)
 }
 
 #[cfg(test)]
