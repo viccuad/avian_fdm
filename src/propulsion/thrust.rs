@@ -121,26 +121,130 @@ pub(crate) fn engine_thrust_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::FRAC_PI_2;
 
-    #[test]
-    fn gagg_ferrar_sea_level() {
-        let density_ratio = (RHO_0 / RHO_0).max(0.0);
-        let thrust = 500.0 * 0.8 * density_ratio.powf(0.7);
-        assert!((thrust - 400.0).abs() < 1e-6);
+    // Relative to the thrust, which is about 500 N in f32.
+    const REL_TOL: f32 = 1e-6;
+    const MAX_THRUST_N: f32 = 500.0;
+    const ZERO_THRUST_SPEED_MS: f32 = 80.0;
+    const FULL_THROTTLE: f32 = 1.0;
+    const INTACT: f32 = 1.0;
+    const STATIC_MS: f32 = 0.0;
+
+    fn engine() -> EngineZone {
+        EngineZone {
+            max_thrust_n: MAX_THRUST_N,
+            zero_thrust_speed_ms: Some(ZERO_THRUST_SPEED_MS),
+            ..Default::default()
+        }
+    }
+
+    fn thrust(
+        engine: &EngineZone,
+        throttle: f32,
+        density_kgm3: f32,
+        airspeed_ms: f32,
+        remaining: f32,
+    ) -> Vec3 {
+        engine_thrust_world(
+            engine,
+            throttle,
+            density_kgm3,
+            airspeed_ms,
+            remaining,
+            Quat::IDENTITY,
+        )
+    }
+
+    fn assert_close(actual: Vec3, expected: Vec3) {
+        assert!(
+            (actual - expected).length() <= REL_TOL * expected.length(),
+            "{actual:?} != {expected:?}"
+        );
     }
 
     #[test]
-    fn gagg_ferrar_altitude_reduces_thrust() {
-        let rho_alt = 0.9;
-        let ratio = (rho_alt / RHO_0).powf(0.7);
-        assert!(ratio < 1.0);
+    fn sea_level_full_throttle_static_gives_max_thrust_along_the_axis() {
+        let t = thrust(&engine(), FULL_THROTTLE, RHO_0, STATIC_MS, INTACT);
+        assert_close(t, Vec3::X * MAX_THRUST_N);
     }
 
     #[test]
-    fn zero_remaining_zero_thrust() {
-        let remaining = 0.0_f32;
-        let max_thrust = 500.0_f32;
-        let thrust = max_thrust * remaining;
-        assert_eq!(thrust, 0.0);
+    fn lower_density_scales_thrust_by_the_density_ratio_power() {
+        let density_kgm3 = 0.9;
+        // The exponent of the module docs: T = T_max * ... * (rho / rho_0)^0.7.
+        let density_exponent = 0.7;
+        let t = thrust(&engine(), FULL_THROTTLE, density_kgm3, STATIC_MS, INTACT);
+        let expected_n = MAX_THRUST_N * (density_kgm3 / RHO_0).powf(density_exponent);
+        assert_close(t, Vec3::X * expected_n);
+    }
+
+    #[test]
+    fn half_the_zero_thrust_speed_gives_three_quarters_of_the_thrust() {
+        let speed_factor = 0.75;
+        let t = thrust(
+            &engine(),
+            FULL_THROTTLE,
+            RHO_0,
+            0.5 * ZERO_THRUST_SPEED_MS,
+            INTACT,
+        );
+        assert_close(t, Vec3::X * MAX_THRUST_N * speed_factor);
+    }
+
+    #[test]
+    fn zero_thrust_speed_gives_zero_thrust() {
+        let t = thrust(
+            &engine(),
+            FULL_THROTTLE,
+            RHO_0,
+            ZERO_THRUST_SPEED_MS,
+            INTACT,
+        );
+        assert_eq!(t, Vec3::ZERO);
+    }
+
+    #[test]
+    fn detached_engine_gives_zero_thrust() {
+        let detached = 0.0;
+        let t = thrust(&engine(), FULL_THROTTLE, RHO_0, STATIC_MS, detached);
+        assert_eq!(t, Vec3::ZERO);
+    }
+
+    #[test]
+    fn throttle_above_one_gives_full_throttle_thrust() {
+        let over_throttle = 1.5;
+        let e = engine();
+        assert_eq!(
+            thrust(&e, over_throttle, RHO_0, STATIC_MS, INTACT),
+            thrust(&e, FULL_THROTTLE, RHO_0, STATIC_MS, INTACT)
+        );
+    }
+
+    #[test]
+    fn zero_thrust_axis_gives_zero_thrust_not_nan() {
+        let e = EngineZone {
+            thrust_axis_body: Vec3::ZERO,
+            ..engine()
+        };
+        assert_eq!(
+            thrust(&e, FULL_THROTTLE, RHO_0, STATIC_MS, INTACT),
+            Vec3::ZERO
+        );
+    }
+
+    /// A rotation of 90 deg about +Y turns body +X into world -Z.
+    #[test]
+    fn body_to_world_turns_the_thrust() {
+        let body_to_world = Quat::from_rotation_y(FRAC_PI_2);
+        let t = engine_thrust_world(
+            &engine(),
+            FULL_THROTTLE,
+            RHO_0,
+            STATIC_MS,
+            INTACT,
+            body_to_world,
+        );
+        assert_close(t, -Vec3::Z * MAX_THRUST_N);
     }
 }
