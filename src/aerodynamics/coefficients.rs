@@ -353,4 +353,96 @@ mod tests {
         assert_eq!(c.croll, 0.0, "Absent croll -> 0");
         assert_eq!(c.cn, 0.0, "Absent cn -> 0");
     }
+
+    fn clamping_table() -> AeroCoeff {
+        AeroCoeff::Table1D {
+            breakpoints: vec![0.2, 0.4],
+            values: vec![1.0, 1.0],
+        }
+    }
+
+    /// Each field puts its flags at its own `CoeffField` index. CY uses
+    /// beta, so only the CY table clamps at a large beta.
+    #[test]
+    fn flags_are_indexed_by_coeff_field() {
+        let zone = AeroZone {
+            cl: AeroCoeff::Scalar(0.5),
+            cd: AeroCoeff::Scalar(0.05),
+            cy: clamping_table(),
+            ..Default::default()
+        };
+        let alpha_inside = 0.3;
+        let beta_outside = 1.0;
+        let c = evaluate_zone_coefficients(
+            &zone,
+            &neutral(),
+            alpha_inside,
+            beta_outside,
+            1e6,
+            1000.0,
+            1.0,
+        );
+        for field in CoeffField::ALL {
+            let expected = if field == CoeffField::Cy {
+                CoeffFlags::ANGLE_CLAMPED
+            } else {
+                CoeffFlags::default()
+            };
+            assert_eq!(c.flags[field as usize], expected, "{}", field.name());
+        }
+    }
+
+    #[test]
+    fn clamp_message_names_the_field_the_input_and_the_range() {
+        let inputs = TableInputs {
+            alpha_local: 0.0,
+            beta_local: 1.0,
+            re: 1e6,
+        };
+        let cl = clamp_message(
+            CoeffField::Cl,
+            &clamping_table(),
+            CoeffFlags::ANGLE_CLAMPED,
+            inputs,
+        );
+        assert!(cl.contains("the cl table"), "{cl}");
+        assert!(
+            cl.contains("alpha = 0.00 deg is outside [11.46, 22.92] deg"),
+            "{cl}"
+        );
+
+        let cy = clamp_message(
+            CoeffField::Cy,
+            &clamping_table(),
+            CoeffFlags::ANGLE_CLAMPED,
+            inputs,
+        );
+        assert!(cy.contains("beta = 57.30 deg"), "{cy}");
+    }
+
+    #[test]
+    fn clamp_message_names_the_reynolds_number() {
+        let table = AeroCoeff::Table2D {
+            rows: vec![-0.2, 0.2],
+            cols: vec![1e5, 1e6],
+            data: vec![0.0; 4],
+        };
+        let inputs = TableInputs {
+            alpha_local: 1.0,
+            beta_local: 0.0,
+            re: 2e6,
+        };
+        let msg = clamp_message(
+            CoeffField::Cd,
+            &table,
+            CoeffFlags::ANGLE_CLAMPED | CoeffFlags::RE_CLAMPED,
+            inputs,
+        );
+        assert!(msg.contains("the cd table"), "{msg}");
+        assert!(msg.contains("alpha = 57.30 deg"), "{msg}");
+        assert!(
+            msg.contains("Re = 2.000e6 is outside [1.000e5, 1.000e6]"),
+            "{msg}"
+        );
+    }
 }
