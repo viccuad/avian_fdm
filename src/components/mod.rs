@@ -12,6 +12,7 @@ pub use crate::atmosphere::WindResource;
 pub use crate::gizmo_shape::{GizmoContours, GizmoShape};
 pub use crate::planet::{PlanetGravity, PlanetResource};
 pub use aero_coeff::AeroCoeff;
+pub(crate) use aero_zone::CoeffField;
 pub use aero_zone::{AeroZone, AeroZoneBundle, ControlSurfaceRole};
 pub use aircraft::{AircraftCoreBundle, AircraftGeometry, InducedDrag, LodDamping};
 pub use controls::ControlInputs;

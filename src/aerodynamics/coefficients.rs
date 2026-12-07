@@ -1,6 +1,7 @@
 //! Step 1: coefficient evaluation. Table evaluation, control-surface scaling, and damage.
 
-use crate::components::{AeroZone, ControlInputs, ControlSurfaceRole};
+use crate::components::aero_coeff::{AeroCoeff, CoeffFlags};
+use crate::components::{AeroZone, CoeffField, ControlInputs, ControlSurfaceRole};
 
 /// Six non-dimensional aerodynamic coefficients of one zone, with all scaling
 /// applied. To get the forces, multiply them by the dynamic pressure and the
@@ -23,6 +24,19 @@ pub(crate) struct ZoneCoefficients {
     pub cm: f32,
     /// Yawing-moment coefficient, positive nose right.
     pub cn: f32,
+    /// The problems of the six table evaluations, indexed by [`CoeffField`].
+    pub flags: [CoeffFlags; 6],
+}
+
+/// The inputs of the coefficient tables of one zone.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TableInputs {
+    /// Local angle of attack (rad), the primary angle of all fields except `cy`.
+    pub alpha_local: f32,
+    /// Local sideslip angle (rad), the primary angle of `cy`.
+    pub beta_local: f32,
+    /// Reynolds number of the zone.
+    pub re: f32,
 }
 
 /// Evaluates the coefficient tables of an [`AeroZone`]. Then applies the
@@ -70,12 +84,12 @@ pub(crate) fn evaluate_zone_coefficients(
     qbar: f32,
     remaining: f32,
 ) -> ZoneCoefficients {
-    let cl_base = zone.cl.evaluate(alpha_local, re);
-    let cd_base = zone.cd.evaluate(alpha_local, re);
-    let cy_base = zone.cy.evaluate(beta_local, re);
-    let cm_base = zone.cm.evaluate(alpha_local, re);
-    let croll_base = zone.croll.evaluate(alpha_local, re);
-    let cn_base = zone.cn.evaluate(alpha_local, re);
+    let cl_base = zone.cl.sample(alpha_local, re);
+    let cd_base = zone.cd.sample(alpha_local, re);
+    let cy_base = zone.cy.sample(beta_local, re);
+    let cm_base = zone.cm.sample(alpha_local, re);
+    let croll_base = zone.croll.sample(alpha_local, re);
+    let cn_base = zone.cn.sample(alpha_local, re);
 
     let (scale, cd_scale) = match &zone.control_role {
         Some(ControlSurfaceRole::Elevator) => (ctrl.elevator, ctrl.elevator.abs()),
@@ -91,13 +105,62 @@ pub(crate) fn evaluate_zone_coefficients(
         .unwrap_or(0.0);
 
     ZoneCoefficients {
-        cl: cl_base * scale * remaining,
-        cd: (cd_base * cd_scale + extra_cd) * remaining,
-        cy: cy_base * scale * remaining,
-        cm: cm_base * scale * remaining,
-        croll: croll_base * scale * remaining,
-        cn: cn_base * scale * remaining,
+        cl: cl_base.value * scale * remaining,
+        cd: (cd_base.value * cd_scale + extra_cd) * remaining,
+        cy: cy_base.value * scale * remaining,
+        cm: cm_base.value * scale * remaining,
+        croll: croll_base.value * scale * remaining,
+        cn: cn_base.value * scale * remaining,
+        flags: [
+            cl_base.flags,
+            cd_base.flags,
+            cy_base.flags,
+            cm_base.flags,
+            croll_base.flags,
+            cn_base.flags,
+        ],
     }
+}
+
+/// The log message for a clamp of the table of `field`, without the zone.
+///
+/// `coeff` is the coefficient of the zone, `flags` are its problems, and
+/// `inputs` are the table inputs of the zone. The message names the clamped
+/// inputs and the table ranges.
+pub(crate) fn clamp_message(
+    field: CoeffField,
+    coeff: &AeroCoeff,
+    flags: CoeffFlags,
+    inputs: TableInputs,
+) -> String {
+    let (angle_name, angle_rad) = match field {
+        CoeffField::Cy => ("beta", inputs.beta_local),
+        _ => ("alpha", inputs.alpha_local),
+    };
+    let mut clamped = Vec::new();
+    if let (true, Some((lo, hi))) = (
+        flags.contains(CoeffFlags::ANGLE_CLAMPED),
+        coeff.angle_range(),
+    ) {
+        clamped.push(format!(
+            "{angle_name} = {:.2} deg is outside [{:.2}, {:.2}] deg",
+            angle_rad.to_degrees(),
+            lo.to_degrees(),
+            hi.to_degrees()
+        ));
+    }
+    if let (true, Some((lo, hi))) = (flags.contains(CoeffFlags::RE_CLAMPED), coeff.re_range()) {
+        clamped.push(format!(
+            "Re = {:.3e} is outside [{lo:.3e}, {hi:.3e}]",
+            inputs.re
+        ));
+    }
+    format!(
+        "the {} table is clamped: {}. The FDM uses the table edge, so the result is less \
+         accurate. This message appears once for each zone and coefficient.",
+        field.name(),
+        clamped.join(", and ")
+    )
 }
 
 #[cfg(test)]

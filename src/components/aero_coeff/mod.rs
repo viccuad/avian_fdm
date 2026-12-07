@@ -41,4 +41,4 @@ mod types;
 mod validation;
 mod viterna;
 
-pub use types::AeroCoeff;
+pub use types::{AeroCoeff, CoeffFlags, CoeffSample};

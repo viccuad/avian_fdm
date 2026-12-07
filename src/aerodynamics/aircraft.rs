@@ -6,6 +6,7 @@
 
 use bevy_math::{Quat, Vec3};
 
+use super::coefficients::TableInputs;
 use super::induced_drag::apply_induced_drag;
 use super::local_angles::zone_flow_angles;
 use super::{
@@ -13,6 +14,7 @@ use super::{
     Wrench,
 };
 use crate::atmosphere::sutherland_viscosity;
+use crate::components::aero_coeff::CoeffFlags;
 use crate::components::{
     AeroZone, AircraftGeometry, AtmosphereState, ControlInputs, FlightState, InducedDrag,
     LodDamping,
@@ -101,6 +103,11 @@ pub(crate) struct ZoneWrench {
     /// Aerodynamic center in the body frame. The caller uses it for
     /// `ZoneForce::world_point`.
     pub ac_body: Vec3,
+    /// The problems of the six table evaluations, indexed by
+    /// [`CoeffField`](crate::components::CoeffField). The caller logs them.
+    pub coeff_flags: [CoeffFlags; 6],
+    /// The inputs of the table evaluations, for the clamp log.
+    pub table_inputs: TableInputs,
 }
 
 /// Steps 0 to 2 for one zone, and the torque about the CG.
@@ -158,6 +165,11 @@ pub(crate) fn zone_wrench(
     } else {
         0.0
     };
+    let table_inputs = TableInputs {
+        alpha_local,
+        beta_local,
+        re: re_zone,
+    };
     let coeffs = evaluate_zone_coefficients(
         zone,
         step.ctrl,
@@ -192,6 +204,8 @@ pub(crate) fn zone_wrench(
         },
         cl_x_area: coeffs.cl * zone.area_m2,
         ac_body,
+        coeff_flags: coeffs.flags,
+        table_inputs,
     })
 }
 

@@ -116,6 +116,7 @@ mod tests {
             cm,
             croll: 0.0,
             cn: 0.0,
+            flags: Default::default(),
         }
     }
 

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 /// Reynolds number, or both.
 ///
 /// Call [`AeroCoeff::evaluate`] in each physics step to get an `f32` value
-/// at the current flight conditions.
+/// at the current flight conditions. Call [`AeroCoeff::sample`] to also get
+/// the [`CoeffFlags`] of the evaluation, for example a
+/// clamp at the table edge.
 ///
 /// ## Completeness system: `Absent`, `Placeholder`, and the data variants
 ///
@@ -112,4 +114,55 @@ impl AeroCoeff {
     pub fn is_placeholder(&self) -> bool {
         matches!(self, AeroCoeff::Placeholder)
     }
+}
+
+/// Problems that one coefficient evaluation found, as a small bit set.
+///
+/// [`AeroCoeff::sample`] returns it. An empty set means that the inputs were
+/// inside the table, or that the coefficient has no table.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct CoeffFlags(u8);
+
+impl CoeffFlags {
+    /// The primary angle was outside the table. The evaluation used the
+    /// first or the last breakpoint.
+    pub const ANGLE_CLAMPED: Self = Self(1);
+    /// The Reynolds number was outside a [`AeroCoeff::Table2D`]. The
+    /// evaluation used the first or the last column.
+    pub const RE_CLAMPED: Self = Self(1 << 1);
+
+    /// Returns `true` if no flag is set.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` if all flags of `other` are set in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl core::ops::BitOr for CoeffFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl core::ops::BitOrAssign for CoeffFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+/// The value and the problems of one coefficient evaluation.
+///
+/// [`AeroCoeff::sample`] returns it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CoeffSample {
+    /// The coefficient value. It is the same as [`AeroCoeff::evaluate`].
+    pub value: f32,
+    /// The problems of the evaluation.
+    pub flags: CoeffFlags,
 }
