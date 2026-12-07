@@ -67,6 +67,7 @@
 
 pub mod foil_tools;
 mod library;
+mod merge;
 mod plugin;
 mod types;
 

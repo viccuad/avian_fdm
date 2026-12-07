@@ -1,10 +1,10 @@
 //! [`RegisterAirfoil`] extension trait and the `resolve_airfoil_names` system.
 
 use crate::_bevy::*;
-use crate::components::aero_coeff::AeroCoeff;
 use crate::error::{FdmError, ReportFdmError};
 
 use super::library::AirfoilLibrary;
+use super::merge::fill_airfoil_placeholders;
 use super::types::AirfoilData;
 
 /// Extension trait for [`App`]: registers a named airfoil in [`AirfoilLibrary`].
@@ -53,6 +53,8 @@ impl RegisterAirfoil for App {
 /// If the library does not contain the name, it reports
 /// [`FdmError::UnknownAirfoil`] for that zone. The zone keeps its
 /// `Placeholder` fields.
+///
+/// [`AeroCoeff::Placeholder`]: crate::components::aero_coeff::AeroCoeff::Placeholder
 pub fn resolve_airfoil_names(
     mut commands: Commands,
     library: Res<AirfoilLibrary>,
@@ -65,22 +67,13 @@ pub fn resolve_airfoil_names(
         if zone.airfoil_name.is_empty() {
             continue;
         }
-        let name = zone.airfoil_name.clone();
-        let Some(data) = library.lookup(&name) else {
+        let Some(data) = library.lookup(&zone.airfoil_name) else {
             commands.queue(ReportFdmError(FdmError::UnknownAirfoil {
                 entity,
-                airfoil: name,
+                airfoil: zone.airfoil_name.clone(),
             }));
             continue;
         };
-        if matches!(zone.cl, AeroCoeff::Placeholder) {
-            zone.cl = data.cl.clone();
-        }
-        if matches!(zone.cd, AeroCoeff::Placeholder) {
-            zone.cd = data.cd.clone();
-        }
-        if matches!(zone.cm, AeroCoeff::Placeholder) {
-            zone.cm = data.cm.clone();
-        }
+        fill_airfoil_placeholders(&mut zone, data);
     }
 }
