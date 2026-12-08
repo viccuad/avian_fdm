@@ -842,6 +842,12 @@
 //! They run in all builds. A change of an `AeroZone` runs the check of the zone
 //! again. The runtime checks report each zone or root once.
 //!
+//! A table clamp is not an `FdmError`. If the inputs of a coefficient table
+//! are outside the table, the FDM uses the table edge. It logs a warning once
+//! for each zone and coefficient. The result is less accurate, but it is not a
+//! mistake in the setup. To find the clamps in your own code, call
+//! [`AeroCoeff::sample`](crate::components::aero_coeff::AeroCoeff::sample).
+//!
 //! The error handler of Bevy is global for the application. To change the
 //! policy for the FDM errors only, install a handler that calls
 //! `downcast_ref::<FdmError>()`. The handler sends all other errors to

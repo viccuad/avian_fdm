@@ -197,7 +197,7 @@ impl AeroZone {
     pub fn validate(&self, zone_name: &str) -> Vec<String> {
         let mut problems = Vec::new();
         for (field, coeff) in self.coefficients() {
-            let label = format!("{zone_name}.{field}");
+            let label = format!("{zone_name}.{}", field.name());
             problems.extend(coeff.validate(&label));
         }
         if self.area_m2 < 0.0 {
@@ -215,16 +215,21 @@ impl AeroZone {
         problems
     }
 
-    /// The six coefficient fields with their names.
-    fn coefficients(&self) -> [(&'static str, &AeroCoeff); 6] {
-        [
-            ("cl", &self.cl),
-            ("cd", &self.cd),
-            ("cy", &self.cy),
-            ("cm", &self.cm),
-            ("croll", &self.croll),
-            ("cn", &self.cn),
-        ]
+    /// The six coefficient fields.
+    fn coefficients(&self) -> [(CoeffField, &AeroCoeff); 6] {
+        CoeffField::ALL.map(|field| (field, self.coefficient(field)))
+    }
+
+    /// The coefficient field `field`.
+    pub(crate) fn coefficient(&self, field: CoeffField) -> &AeroCoeff {
+        match field {
+            CoeffField::Cl => &self.cl,
+            CoeffField::Cd => &self.cd,
+            CoeffField::Cy => &self.cy,
+            CoeffField::Cm => &self.cm,
+            CoeffField::Croll => &self.croll,
+            CoeffField::Cn => &self.cn,
+        }
     }
 
     /// The names of the coefficient fields that are [`AeroCoeff::Placeholder`].
@@ -232,8 +237,49 @@ impl AeroZone {
         self.coefficients()
             .into_iter()
             .filter(|(_, coeff)| coeff.is_placeholder())
-            .map(|(field, _)| field.to_string())
+            .map(|(field, _)| field.name().to_string())
             .collect()
+    }
+}
+
+/// One of the six coefficient fields of an [`AeroZone`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CoeffField {
+    /// [`AeroZone::cl`].
+    Cl,
+    /// [`AeroZone::cd`].
+    Cd,
+    /// [`AeroZone::cy`].
+    Cy,
+    /// [`AeroZone::cm`].
+    Cm,
+    /// [`AeroZone::croll`].
+    Croll,
+    /// [`AeroZone::cn`].
+    Cn,
+}
+
+impl CoeffField {
+    /// All six fields, in the order of their discriminants.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Cl,
+        Self::Cd,
+        Self::Cy,
+        Self::Cm,
+        Self::Croll,
+        Self::Cn,
+    ];
+
+    /// The name of the field in [`AeroZone`].
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cl => "cl",
+            Self::Cd => "cd",
+            Self::Cy => "cy",
+            Self::Cm => "cm",
+            Self::Croll => "croll",
+            Self::Cn => "cn",
+        }
     }
 }
 

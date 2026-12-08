@@ -1,22 +1,25 @@
-//! [`AeroCoeff::evaluate`], bilinear interpolation, and clamp helper functions.
-
-use bevy_log::warn_once;
+//! [`AeroCoeff::sample`], [`AeroCoeff::evaluate`], bilinear interpolation, and
+//! the clamp helper function.
 
 use crate::math::lerp_1d;
 
-use super::types::AeroCoeff;
+use super::types::{AeroCoeff, CoeffFlags, CoeffSample};
 
-/// Clamps `v` to `[lo, hi]`. If the clamp changes the value, emits a `warn_once!`.
-pub(super) fn clamp_with_warn(v: f32, lo: f32, hi: f32, label: &'static str) -> f32 {
+/// Clamps `v` to `[lo, hi]`. Returns `flag` if the clamp changes the value.
+fn clamp_flagged(v: f32, (lo, hi): (f32, f32), flag: CoeffFlags) -> (f32, CoeffFlags) {
     if v < lo {
-        warn_once!("{label} = {v:.4} is below table minimum {lo:.4}; clamping");
-        lo
+        (lo, flag)
     } else if v > hi {
-        warn_once!("{label} = {v:.4} is above table maximum {hi:.4}; clamping");
-        hi
+        (hi, flag)
     } else {
-        v
+        (v, CoeffFlags::default())
     }
+}
+
+/// The first and the last breakpoint of a table axis. `None` if the axis is
+/// empty.
+fn axis_range(axis: &[f32]) -> Option<(f32, f32)> {
+    Some((*axis.first()?, *axis.last()?))
 }
 
 /// Bilinear interpolation in a flat, row-major 2-D table.
@@ -60,61 +63,108 @@ pub(super) fn bilerp(angle_rad: f32, re: f32, rows: &[f32], cols: &[f32], data: 
 }
 
 impl AeroCoeff {
-    /// Evaluates the coefficient at the given primary angle (rad) and Reynolds number.
+    /// Evaluates the coefficient at the given primary angle (rad) and Reynolds
+    /// number. Returns the value and the problems of the evaluation.
     ///
     /// The primary angle is the first axis of the table:
     /// - For CL, CD, CM, Croll, and Cn: give the local angle of attack `alpha_local`.
     /// - For CY (side force): give the local sideslip angle `beta_local`.
     ///
     /// The result for each variant:
-    /// - [`AeroCoeff::Absent`]: returns `0.0` with no warning (does not apply, by design).
-    /// - [`AeroCoeff::Placeholder`]: returns `0.0` with no log message.
+    /// - [`AeroCoeff::Absent`] gives `0.0` (does not apply, by design).
+    /// - [`AeroCoeff::Placeholder`] gives `0.0`.
     ///   [`FdmError::PlaceholderCoefficient`](crate::error::FdmError::PlaceholderCoefficient)
     ///   reports it once for each zone.
-    /// - [`AeroCoeff::Scalar`]: returns the constant. It ignores both inputs.
-    /// - [`AeroCoeff::Table1D`]: linear interpolation on `angle_rad`. It ignores `re`.
-    ///   If the angle is out of range, it clamps to the first or last
-    ///   breakpoint and emits a `warn_once!`.
-    /// - [`AeroCoeff::Table2D`]: bilinear interpolation on `(angle_rad, re)`.
-    ///   If an input is out of range, it clamps each axis independently and
-    ///   emits a `warn_once!`.
+    /// - [`AeroCoeff::Scalar`] gives the constant. It ignores both inputs.
+    /// - [`AeroCoeff::Table1D`] gives a linear interpolation on `angle_rad`. It
+    ///   ignores `re`. If the angle is out of range, it uses the first or last
+    ///   breakpoint and sets [`CoeffFlags::ANGLE_CLAMPED`].
+    /// - [`AeroCoeff::Table2D`] gives a bilinear interpolation on
+    ///   `(angle_rad, re)`. It clamps each axis independently. It sets
+    ///   [`CoeffFlags::ANGLE_CLAMPED`] or [`CoeffFlags::RE_CLAMPED`] for each
+    ///   clamped axis.
     ///
-    /// It never panics in release builds. For a degenerate table (no
-    /// breakpoints), it returns `0.0` with no log message.
+    /// It does not log, and it never panics in release builds. For a
+    /// degenerate table (no breakpoints), it returns `0.0` with no flag.
     /// [`FdmError::InvalidAeroZone`](crate::error::FdmError::InvalidAeroZone)
     /// reports such a table.
-    pub fn evaluate(&self, angle_rad: f32, re: f32) -> f32 {
+    ///
+    /// The FDM logs a clamp once for each zone and coefficient.
+    pub fn sample(&self, angle_rad: f32, re: f32) -> CoeffSample {
+        let none = CoeffFlags::default();
         match self {
-            AeroCoeff::Absent | AeroCoeff::Placeholder => 0.0,
-            AeroCoeff::Scalar(v) => *v,
+            AeroCoeff::Absent | AeroCoeff::Placeholder => CoeffSample {
+                value: 0.0,
+                flags: none,
+            },
+            AeroCoeff::Scalar(v) => CoeffSample {
+                value: *v,
+                flags: none,
+            },
             AeroCoeff::Table1D {
                 breakpoints,
                 values,
             } => {
-                if breakpoints.is_empty() {
-                    return 0.0;
+                let Some(range) = axis_range(breakpoints) else {
+                    return CoeffSample {
+                        value: 0.0,
+                        flags: none,
+                    };
+                };
+                let (angle_rad, flags) = clamp_flagged(angle_rad, range, CoeffFlags::ANGLE_CLAMPED);
+                CoeffSample {
+                    value: lerp_1d(angle_rad, breakpoints, values),
+                    flags,
                 }
-                let angle_rad = clamp_with_warn(
-                    angle_rad,
-                    breakpoints[0],
-                    *breakpoints.last().unwrap(),
-                    "Table1D angle_rad",
-                );
-                lerp_1d(angle_rad, breakpoints, values)
             }
             AeroCoeff::Table2D { rows, cols, data } => {
-                if rows.is_empty() || cols.is_empty() {
-                    return 0.0;
+                let (Some(row_range), Some(col_range)) = (axis_range(rows), axis_range(cols))
+                else {
+                    return CoeffSample {
+                        value: 0.0,
+                        flags: none,
+                    };
+                };
+                let (angle_rad, angle_flags) =
+                    clamp_flagged(angle_rad, row_range, CoeffFlags::ANGLE_CLAMPED);
+                let (re, re_flags) = clamp_flagged(re, col_range, CoeffFlags::RE_CLAMPED);
+                CoeffSample {
+                    value: bilerp(angle_rad, re, rows, cols, data),
+                    flags: angle_flags | re_flags,
                 }
-                let angle_rad = clamp_with_warn(
-                    angle_rad,
-                    rows[0],
-                    *rows.last().unwrap(),
-                    "Table2D angle_rad",
-                );
-                let re = clamp_with_warn(re, cols[0], *cols.last().unwrap(), "Table2D re");
-                bilerp(angle_rad, re, rows, cols, data)
             }
+        }
+    }
+
+    /// Evaluates the coefficient at the given primary angle (rad) and Reynolds
+    /// number. It is the same as `self.sample(angle_rad, re).value`.
+    ///
+    /// Refer to [`sample`](Self::sample) for the result of each variant. To
+    /// find out if the inputs were outside the table, call `sample`.
+    #[inline]
+    pub fn evaluate(&self, angle_rad: f32, re: f32) -> f32 {
+        self.sample(angle_rad, re).value
+    }
+
+    /// The range of the primary angle (rad) of a table. `None` for a variant
+    /// without a table, and for an empty table.
+    pub(crate) fn angle_range(&self) -> Option<(f32, f32)> {
+        match self {
+            AeroCoeff::Table1D { breakpoints, .. } => axis_range(breakpoints),
+            AeroCoeff::Table2D { rows, .. } => axis_range(rows),
+            AeroCoeff::Absent | AeroCoeff::Placeholder | AeroCoeff::Scalar(_) => None,
+        }
+    }
+
+    /// The range of the Reynolds number of a [`AeroCoeff::Table2D`]. `None`
+    /// for the other variants, and for an empty table.
+    pub(crate) fn re_range(&self) -> Option<(f32, f32)> {
+        match self {
+            AeroCoeff::Table2D { cols, .. } => axis_range(cols),
+            AeroCoeff::Absent
+            | AeroCoeff::Placeholder
+            | AeroCoeff::Scalar(_)
+            | AeroCoeff::Table1D { .. } => None,
         }
     }
 }
@@ -272,5 +322,110 @@ mod tests {
     fn absent_evaluates_to_zero_silently() {
         assert_eq!(AeroCoeff::Absent.evaluate(0.3, 1e6), 0.0);
         assert_eq!(AeroCoeff::Absent.evaluate(-1.0, 2e6), 0.0);
+    }
+
+    fn table1d() -> AeroCoeff {
+        AeroCoeff::Table1D {
+            breakpoints: vec![-0.2, 0.0, 0.2],
+            values: vec![-1.0, 0.0, 1.0],
+        }
+    }
+
+    fn table2d() -> AeroCoeff {
+        AeroCoeff::Table2D {
+            rows: vec![-0.2, 0.2],
+            cols: vec![1e5, 1e6],
+            data: vec![-1.0, -2.0, 1.0, 2.0],
+        }
+    }
+
+    const RE_INSIDE: f32 = 5e5;
+
+    #[test]
+    fn sample_flags_an_angle_below_and_above_the_table() {
+        for coeff in [table1d(), table2d()] {
+            for angle_rad in [-1.0, 1.0] {
+                assert_eq!(
+                    coeff.sample(angle_rad, RE_INSIDE).flags,
+                    CoeffFlags::ANGLE_CLAMPED,
+                    "{coeff:?} at {angle_rad} rad"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sample_flags_a_reynolds_number_outside_a_table2d() {
+        let coeff = table2d();
+        for re in [1e4, 1e7] {
+            assert_eq!(coeff.sample(0.0, re).flags, CoeffFlags::RE_CLAMPED);
+        }
+        let both = coeff.sample(1.0, 1e7).flags;
+        assert!(both.contains(CoeffFlags::ANGLE_CLAMPED | CoeffFlags::RE_CLAMPED));
+    }
+
+    /// A Table1D ignores the Reynolds number, so it never clamps it.
+    #[test]
+    fn sample_does_not_flag_the_reynolds_number_of_a_table1d() {
+        assert!(table1d().sample(0.1, 1e9).flags.is_empty());
+    }
+
+    #[test]
+    fn sample_gives_no_flag_inside_the_table_and_without_a_table() {
+        for coeff in [
+            table1d(),
+            table2d(),
+            AeroCoeff::Absent,
+            AeroCoeff::Placeholder,
+            AeroCoeff::Scalar(0.5),
+        ] {
+            assert!(
+                coeff.sample(0.1, RE_INSIDE).flags.is_empty(),
+                "{coeff:?} inside"
+            );
+        }
+        for coeff in [
+            AeroCoeff::Absent,
+            AeroCoeff::Placeholder,
+            AeroCoeff::Scalar(0.5),
+        ] {
+            assert!(
+                coeff.sample(99.0, 1e9).flags.is_empty(),
+                "{coeff:?} outside"
+            );
+        }
+    }
+
+    #[test]
+    fn sample_and_evaluate_give_the_same_value() {
+        let empty = AeroCoeff::Table1D {
+            breakpoints: vec![],
+            values: vec![],
+        };
+        for coeff in [
+            table1d(),
+            table2d(),
+            empty,
+            AeroCoeff::Absent,
+            AeroCoeff::Placeholder,
+            AeroCoeff::Scalar(0.5),
+        ] {
+            for (angle_rad, re) in [(-1.0, 1e4), (0.1, RE_INSIDE), (1.0, 1e7)] {
+                assert_eq!(
+                    coeff.sample(angle_rad, re).value,
+                    coeff.evaluate(angle_rad, re),
+                    "{coeff:?} at ({angle_rad}, {re})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn table_ranges() {
+        assert_eq!(table1d().angle_range(), Some((-0.2, 0.2)));
+        assert_eq!(table1d().re_range(), None);
+        assert_eq!(table2d().angle_range(), Some((-0.2, 0.2)));
+        assert_eq!(table2d().re_range(), Some((1e5, 1e6)));
+        assert_eq!(AeroCoeff::Scalar(0.5).angle_range(), None);
     }
 }

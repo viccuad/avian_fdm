@@ -51,12 +51,14 @@ use std::collections::HashSet;
 
 use crate::components::EngineZone;
 use crate::components::{
-    get_remaining, AeroZone, AircraftGeometry, AtmosphereState, ControlInputs, Failure,
+    get_remaining, AeroZone, AircraftGeometry, AtmosphereState, CoeffField, ControlInputs, Failure,
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
 use crate::error::{FdmError, ReportFdmError};
 
-use aircraft::{finish_aircraft_wrench, zone_wrench, AeroStep, ZoneOutcome};
+use aircraft::{finish_aircraft_wrench, zone_wrench, AeroStep, ZoneOutcome, ZoneWrench};
+use bevy_log::warn;
+use coefficients::clamp_message;
 use engine_coupling::engine_wrench;
 
 /// Force and torque.
@@ -84,6 +86,11 @@ impl std::ops::AddAssign for Wrench {
 /// If the force or torque of a zone is not finite, the system uses zero for
 /// that zone and continues with the other zones. It reports
 /// [`FdmError::NonFiniteAeroForce`] once for each zone, not in each step.
+///
+/// If the inputs of a coefficient table are outside the table, the table
+/// clamps them. The system logs a warning once for each zone and coefficient,
+/// not in each step. A clamp is not an error: it tells the user how far to
+/// trust the result.
 #[allow(clippy::type_complexity)]
 pub(crate) fn compute_aero_forces(
     mut root_query: Query<(
@@ -106,10 +113,12 @@ pub(crate) fn compute_aero_forces(
         &Transform,
         &mut ZoneForce,
         Option<&Failure>,
+        Option<&Name>,
     )>,
     engine_zone_query: Query<(&ZoneForce, &Transform), (With<EngineZone>, Without<AeroZone>)>,
     mut commands: Commands,
-    mut reported: Local<HashSet<Entity>>,
+    mut reported_non_finite: Local<HashSet<Entity>>,
+    mut logged_clamps: Local<HashSet<(Entity, CoeffField)>>,
 ) {
     for (
         mut cf,
@@ -137,7 +146,7 @@ pub(crate) fn compute_aero_forces(
         let mut sum = Wrench::default();
 
         for child in children.iter() {
-            if let Ok((zone_entity, zone, zone_transform, mut zone_force, opt_failure)) =
+            if let Ok((zone_entity, zone, zone_transform, mut zone_force, opt_failure, name)) =
                 zone_query.get_mut(child)
             {
                 *zone_force = ZoneForce::default();
@@ -151,7 +160,7 @@ pub(crate) fn compute_aero_forces(
                 ) {
                     ZoneOutcome::Detached => {}
                     ZoneOutcome::NonFinite => {
-                        if reported.insert(zone_entity) {
+                        if reported_non_finite.insert(zone_entity) {
                             commands.queue(ReportFdmError(FdmError::NonFiniteAeroForce {
                                 entity: zone_entity,
                             }));
@@ -163,6 +172,7 @@ pub(crate) fn compute_aero_forces(
                             (pos.0 + (step.body_to_world * zw.ac_body).real()).f32();
                         total_cl_x_area += zw.cl_x_area;
                         sum += zw.wrench;
+                        log_new_clamps(&mut logged_clamps, zone_entity, name, zone, &zw);
                     }
                 }
                 continue;
@@ -178,5 +188,27 @@ pub(crate) fn compute_aero_forces(
         let total = finish_aircraft_wrench(&step, sum, total_cl_x_area, induced_drag);
         cf.0 = total.force;
         ct.0 = total.torque;
+    }
+}
+
+/// Logs each clamp of a zone that is not in `logged` yet. Then adds it to
+/// `logged`.
+fn log_new_clamps(
+    logged: &mut HashSet<(Entity, CoeffField)>,
+    entity: Entity,
+    name: Option<&Name>,
+    zone: &AeroZone,
+    zw: &ZoneWrench,
+) {
+    for field in CoeffField::ALL {
+        let flags = zw.coeff_flags[field as usize];
+        if flags.is_empty() || !logged.insert((entity, field)) {
+            continue;
+        }
+        let message = clamp_message(field, zone.coefficient(field), flags, zw.table_inputs);
+        match name {
+            Some(name) => warn!("AeroZone {entity} (Name \"{name}\"): {message}"),
+            None => warn!("AeroZone {entity}: {message}"),
+        }
     }
 }
