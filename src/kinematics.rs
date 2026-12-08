@@ -14,11 +14,13 @@
 use crate::_bevy::*;
 use crate::atmosphere::WindResource;
 use crate::components::{AtmosphereState, FlightState};
+use crate::diagnostics::FdmDiagnostics;
 #[cfg(not(feature = "f64"))]
 use crate::error::{FdmError, ReportFdmError};
 use crate::math::world_to_body;
 use crate::planet::{altitude_m, PlanetResource};
 use avian3d::prelude::{Position, Rotation};
+use bevy_platform::time::Instant;
 #[cfg(not(feature = "f64"))]
 use std::collections::HashSet;
 
@@ -54,9 +56,11 @@ pub(crate) fn update_flight_state(
     )>,
     wind: Option<Res<WindResource>>,
     planet: Option<Res<PlanetResource>>,
+    mut diagnostics: ResMut<FdmDiagnostics>,
     #[cfg(not(feature = "f64"))] mut commands: Commands,
     #[cfg(not(feature = "f64"))] mut reported: Local<HashSet<Entity>>,
 ) {
+    let start = Instant::now();
     let wind_world = wind.map(|w| w.velocity_world_ms).unwrap_or(Vec3::ZERO);
 
     for (entity, pos, rot, lin_vel, ang_vel, atm, mut fs) in &mut query {
@@ -71,6 +75,7 @@ pub(crate) fn update_flight_state(
             &fs, rot.0, lin_vel.0, ang_vel.0, wind_world, atm, altitude_m,
         );
     }
+    diagnostics.flight_state = start.elapsed();
 }
 
 /// Calculates the flight state from the rigid-body state, the wind, and the atmosphere.

@@ -9,8 +9,10 @@
 use super::isa::atmosphere_at;
 use crate::_bevy::*;
 use crate::components::AtmosphereState;
+use crate::diagnostics::FdmDiagnostics;
 use crate::planet::{altitude_m, PlanetResource};
 use avian3d::prelude::Position;
+use bevy_platform::time::Instant;
 
 /// Updates [`AtmosphereState`] on each aircraft from its altitude.
 ///
@@ -23,9 +25,12 @@ use avian3d::prelude::Position;
 pub(crate) fn update_atmosphere(
     mut query: Query<(&Position, &mut AtmosphereState)>,
     planet_resource: Option<Res<PlanetResource>>,
+    mut diagnostics: ResMut<FdmDiagnostics>,
 ) {
+    let start = Instant::now();
     for (pos, mut atm) in &mut query {
         let altitude_m = altitude_m(pos, planet_resource.as_deref());
         *atm = atmosphere_at(altitude_m);
     }
+    diagnostics.atmosphere = start.elapsed();
 }
