@@ -68,8 +68,8 @@ fn gltf_zone_set_loads_and_matches_jsbsim_mass() {
         .collect();
     assert_eq!(
         children.len(),
-        ZONES,
-        "zones are direct children of the root"
+        ZONES + 1,
+        "the zones and the collision hull are direct children of the root"
     );
 
     let aero = world
