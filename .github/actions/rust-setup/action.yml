@@ -1,9 +1,9 @@
 name: Rust setup
-description: Install Rust toolchain, restore Cargo cache, install Linux system deps for Bevy.
+description: Install Rust toolchain, cache Cargo dependencies, install Linux system deps for Bevy.
 
 inputs:
   cache-key:
-    description: Per-job suffix for the Cargo cache key (avoids cross-job cache thrashing).
+    description: Per-job part of the Cargo cache key.
     required: true
   components:
     description: Comma-separated rustup components to install.
@@ -18,17 +18,10 @@ runs:
       with:
         components: ${{ inputs.components }}
 
-    - name: Restore Cargo cache
-      uses: actions/cache@v4
+    - name: Cache Cargo dependencies
+      uses: Swatinem/rust-cache@v2
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: ${{ runner.os }}-cargo-${{ inputs.cache-key }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-${{ inputs.cache-key }}-
-          ${{ runner.os }}-cargo-
+        key: ${{ inputs.cache-key }}
 
     - name: Install Linux system deps (Bevy)
       shell: bash
