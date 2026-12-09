@@ -11,7 +11,9 @@ use crate::atmosphere::RHO0;
 use crate::components::{
     get_remaining, AtmosphereState, ControlInputs, Failure, FlightState, ZoneForce,
 };
+use crate::diagnostics::FdmDiagnostics;
 use crate::error::{FdmError, ReportFdmError};
+use bevy_platform::time::Instant;
 
 /// Exponent of the density ratio in the thrust: T ~ (rho / rho_0)^0.7.
 ///
@@ -54,7 +56,9 @@ pub(crate) fn compute_engine_zone_forces(
     )>,
     mut commands: Commands,
     mut reported: Local<HashSet<Entity>>,
+    mut diagnostics: ResMut<FdmDiagnostics>,
 ) {
+    let start = Instant::now();
     for (entity, engine, engine_transform, child_of, mut zone_force, opt_failure) in
         engine_query.iter_mut()
     {
@@ -88,6 +92,7 @@ pub(crate) fn compute_engine_zone_forces(
         zone_force.force = thrust_world;
         zone_force.world_point = (pos.0 + (rot.0 * engine_transform.translation).real()).f32();
     }
+    diagnostics.engine_forces = start.elapsed();
 }
 
 /// Thrust vector of one engine zone in world space (N).

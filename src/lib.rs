@@ -39,7 +39,8 @@
 //! 15. [Data Flow](#data-flow)
 //! 16. [Numeric Precision](#numeric-precision)
 //! 17. [Feature Flags](#feature-flags)
-//! 18. [Further Reading](#further-reading)
+//! 18. [Diagnostics](#diagnostics)
+//! 19. [Further Reading](#further-reading)
 //!
 //! ---
 //!
@@ -1049,6 +1050,34 @@
 //!
 //! ---
 //!
+//! ## Diagnostics
+//!
+//! [`diagnostics::FdmDiagnostics`] records the time of each FDM system in the
+//! last physics step, for all aircraft together. It also counts the
+//! `AeroZone` entities with a force. It uses the diagnostics pattern of Avian,
+//! the same as the Avian `CollisionDiagnostics` and `SolverDiagnostics`.
+//! `AircraftFdmPlugin` inserts the resource, and Avian resets it before each
+//! physics step. Each FDM system reads the clock two times in each step.
+//!
+//! ```rust,no_run
+//! # use avian_fdm::prelude::*;
+//! # use bevy::prelude::*;
+//! fn print_fdm_time(diagnostics: Res<FdmDiagnostics>) {
+//!     println!(
+//!         "FDM {:?} ({} zones), aero forces {:?}",
+//!         diagnostics.total(),
+//!         diagnostics.aero_zone_count,
+//!         diagnostics.aero_forces,
+//!     );
+//! }
+//! ```
+//!
+//! To see the values in the Bevy `DiagnosticsStore`, enable the avian3d
+//! feature `bevy_diagnostic` and add the Avian `PhysicsDiagnosticsPlugin`.
+//! The paths start with `avian_fdm/`.
+//!
+//! ---
+//!
 //! ## Further Reading
 //!
 //! The references below helped to design and validate `avian_fdm`. The list
@@ -1161,6 +1190,7 @@ pub(crate) mod aerodynamics;
 pub mod airfoil;
 pub(crate) mod atmosphere;
 pub mod components;
+pub mod diagnostics;
 pub mod error;
 // The crate declares this module without the `debug-plugin` gate. Thus,
 // `AircraftFdmPlugin` can call `.register_type::<GizmoShape>()` in all
@@ -1187,6 +1217,7 @@ pub mod prelude {
         AtmosphereState, ControlInputs, ControlSurfaceRole, EngineZone, Failure, FlightState,
         GizmoContours, GizmoShape,
     };
+    pub use crate::diagnostics::FdmDiagnostics;
     pub use crate::error::FdmError;
     pub use crate::plugin::AircraftFdmPlugin;
     pub use crate::plugin::AircraftFdmSystems;

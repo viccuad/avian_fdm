@@ -54,10 +54,12 @@ use crate::components::{
     get_remaining, AeroZone, AircraftGeometry, AtmosphereState, CoeffField, ControlInputs, Failure,
     FlightState, InducedDrag, LodDamping, ZoneForce,
 };
+use crate::diagnostics::FdmDiagnostics;
 use crate::error::{FdmError, ReportFdmError};
 
 use aircraft::{finish_aircraft_wrench, zone_wrench, AeroStep, ZoneOutcome, ZoneWrench};
 use bevy_log::warn;
+use bevy_platform::time::Instant;
 use coefficients::clamp_message;
 use engine_coupling::engine_wrench;
 
@@ -119,7 +121,10 @@ pub(crate) fn compute_aero_forces(
     mut commands: Commands,
     mut reported_non_finite: Local<HashSet<Entity>>,
     mut logged_clamps: Local<HashSet<(Entity, CoeffField)>>,
+    mut diagnostics: ResMut<FdmDiagnostics>,
 ) {
+    let start = Instant::now();
+    let mut zone_count: u32 = 0;
     for (
         mut cf,
         mut ct,
@@ -172,6 +177,7 @@ pub(crate) fn compute_aero_forces(
                             (pos.0 + (step.body_to_world * zw.ac_body).real()).f32();
                         total_cl_x_area += zw.cl_x_area;
                         sum += zw.wrench;
+                        zone_count += 1;
                         log_new_clamps(&mut logged_clamps, zone_entity, name, zone, &zw);
                     }
                 }
@@ -189,6 +195,8 @@ pub(crate) fn compute_aero_forces(
         cf.0 = total.force;
         ct.0 = total.torque;
     }
+    diagnostics.aero_zone_count = zone_count;
+    diagnostics.aero_forces = start.elapsed();
 }
 
 /// Logs each clamp of a zone that is not in `logged` yet. Then adds it to

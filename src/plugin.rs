@@ -32,10 +32,12 @@
 //! ```
 
 use crate::_bevy::*;
+use avian3d::diagnostics::AppDiagnosticsExt;
 use avian3d::prelude::{PhysicsSchedule, PhysicsStepSystems};
 
 use crate::aerodynamics::compute_aero_forces;
 use crate::atmosphere::update_atmosphere;
+use crate::diagnostics::FdmDiagnostics;
 use crate::error::{FdmError, ReportFdmError, ZoneKind};
 use crate::kinematics::update_flight_state;
 use crate::planet::{report_planet_with_gravity, update_planet_gravity};
@@ -156,6 +158,11 @@ impl Plugin for AircraftFdmPlugin {
                 report_planet_with_gravity,
             ),
         );
+    }
+
+    fn finish(&self, app: &mut App) {
+        app.register_type::<FdmDiagnostics>()
+            .register_physics_diagnostics::<FdmDiagnostics>();
     }
 }
 

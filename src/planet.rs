@@ -22,10 +22,12 @@
 //! always agree.
 
 use crate::_bevy::*;
+use crate::diagnostics::FdmDiagnostics;
 use crate::error::{FdmError, ReportFdmError};
 use avian3d::math::{RVector, Real, ToF32Precision};
 use avian3d::prelude::{ConstantLinearAcceleration, Gravity, GravityScale, Position};
 use bevy_math::DVec3;
+use bevy_platform::time::Instant;
 use serde::{Deserialize, Serialize};
 
 /// Optional resource for a spherical planet. Insert it into the Bevy
@@ -197,17 +199,23 @@ pub(crate) fn update_planet_gravity(
         ),
         With<PlanetGravity>,
     >,
+    mut diagnostics: ResMut<FdmDiagnostics>,
 ) {
-    let Some(planet) = planet else {
-        for (_, _, mut acceleration) in &mut bodies {
-            acceleration.set_if_neq(ConstantLinearAcceleration::default());
+    let start = Instant::now();
+    match planet {
+        Some(planet) => {
+            for (pos, scale, mut acceleration) in &mut bodies {
+                let scale = scale.map_or(1.0, |s| s.0);
+                acceleration.0 = planet.gravity_at(pos.0) * scale;
+            }
         }
-        return;
-    };
-    for (pos, scale, mut acceleration) in &mut bodies {
-        let scale = scale.map_or(1.0, |s| s.0);
-        acceleration.0 = planet.gravity_at(pos.0) * scale;
+        None => {
+            for (_, _, mut acceleration) in &mut bodies {
+                acceleration.set_if_neq(ConstantLinearAcceleration::default());
+            }
+        }
     }
+    diagnostics.gravity = start.elapsed();
 }
 
 /// Reports [`FdmError::PlanetWithGravity`] if a [`PlanetResource`] exists and
