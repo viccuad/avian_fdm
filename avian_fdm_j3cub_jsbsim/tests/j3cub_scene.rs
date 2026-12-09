@@ -1,16 +1,18 @@
 //! Tests that `J3CubPlugin` turns the Blender marker components into avian_fdm
 //! components.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use avian3d::math::RVector;
 use avian3d::prelude::*;
 use avian_fdm::components::aero_coeff::AeroCoeff;
 use avian_fdm::components::{AeroZone, AircraftGeometry, ControlSurfaceRole, InducedDrag};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
 use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{
-    J3CubAircraft, J3CubCapsuleCollider, J3CubHullCollider, J3CubPlugin, J3CubSceneError,
-    J3CubZone, J3CubZoneKind,
+    J3CubAircraft, J3CubCapsuleCollider, J3CubCollisionHull, J3CubHullCollider, J3CubPlugin,
+    J3CubReady, J3CubSceneError, J3CubZone, J3CubZoneCollider, J3CubZoneKind,
 };
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::error::Severity;
@@ -320,4 +322,236 @@ fn capsule_mesh_off_its_origin_is_reported() {
     let mesh = mesh_with_positions(vec![[0.4, -1.0, -0.1], [0.6, 1.0, 0.1]]);
     let entity = spawn_collider(&mut app, mesh, "FDM_HStab", J3CubCapsuleCollider);
     expect_one(J3CubSceneError::CapsuleNotCentred { entity });
+}
+
+/// Body x of the h-stab zone of the two-zone aircraft (aft).
+const HSTAB_X_M: f32 = -4.4;
+/// Body x of the engine zone of the two-zone aircraft (forward).
+const ENGINE_X_M: f32 = 1.0;
+
+/// The J3Cub aircraft of all `J3CubReady` events, in order.
+#[derive(Resource, Default)]
+struct ReadyAircraft(Vec<Entity>);
+
+/// Spawns a J3Cub with two zone hulls: the h-stab (aft) and the engine
+/// (forward). Each hull is the mesh `mesh` on a child of its zone. Returns
+/// the root.
+fn spawn_two_zone_aircraft(app: &mut App, mesh: &Handle<Mesh>) -> Entity {
+    let world = app.world_mut();
+    let root = world.spawn((J3CubAircraft, Transform::default())).id();
+    for (kind, name, x_m) in [
+        (J3CubZoneKind::HStab, "FDM_HStab", HSTAB_X_M),
+        (J3CubZoneKind::Engine, "FDM_Engine", ENGINE_X_M),
+    ] {
+        let zone = world
+            .spawn((
+                J3CubZone {
+                    kind,
+                    area_m2: 2.0,
+                    chord_m: 0.7,
+                },
+                Transform::from_xyz(x_m, 0.0, 0.0),
+                ChildOf(root),
+            ))
+            .id();
+        world.spawn((
+            Mesh3d(mesh.clone()),
+            J3CubHullCollider,
+            Name::new(name),
+            Transform::default(),
+            ChildOf(zone),
+        ));
+    }
+    root
+}
+
+/// App with `aircraft_count` two-zone J3Cubs. Runs frames until all are ready.
+/// Returns the app, the mesh size, and the roots.
+fn ready_aircraft(aircraft_count: usize) -> (App, Vec3, Vec<Entity>) {
+    let mesh_size_m = Vec3::new(1.0, 0.5, 0.2);
+    let max_updates = 20;
+
+    let mut app = app();
+    app.init_resource::<ReadyAircraft>().add_observer(
+        |ready: On<J3CubReady>, mut aircraft: ResMut<ReadyAircraft>| {
+            aircraft.0.push(ready.entity);
+        },
+    );
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::from_size(mesh_size_m));
+    let roots: Vec<Entity> = (0..aircraft_count)
+        .map(|_| spawn_two_zone_aircraft(&mut app, &mesh))
+        .collect();
+    app.finish();
+    for _ in 0..max_updates {
+        app.update();
+        if app.world().resource::<ReadyAircraft>().0.len() == aircraft_count {
+            break;
+        }
+    }
+    assert_eq!(
+        app.world().resource::<ReadyAircraft>().0,
+        roots,
+        "all aircraft are ready"
+    );
+    // Let Avian calculate the mass properties.
+    for _ in 0..3 {
+        app.update();
+    }
+    (app, mesh_size_m, roots)
+}
+
+/// The enabled colliders of the rigid body `root`.
+fn enabled_colliders(app: &mut App, root: Entity) -> Vec<Entity> {
+    app.world_mut()
+        .query_filtered::<(Entity, &ColliderOf), (With<Collider>, Without<ColliderDisabled>)>()
+        .iter(app.world())
+        .filter(|(_, collider_of)| collider_of.body == root)
+        .map(|(entity, _)| entity)
+        .collect()
+}
+
+#[test]
+fn only_the_collision_hull_collides() {
+    let _guard = common::serial();
+    let (mut app, mesh_size_m, roots) = ready_aircraft(1);
+    let root = roots[0];
+
+    let zone_colliders: Vec<(Entity, bool)> = app
+        .world_mut()
+        .query_filtered::<(Entity, Has<ColliderDisabled>), J3CubZoneCollider>()
+        .iter(app.world())
+        .collect();
+    assert_eq!(zone_colliders.len(), 2, "{zone_colliders:?}");
+    for (entity, disabled) in zone_colliders {
+        assert!(disabled, "zone collider {entity} has no ColliderDisabled");
+    }
+
+    let enabled = enabled_colliders(&mut app, root);
+    assert_eq!(enabled.len(), 1, "one enabled collider: {enabled:?}");
+    let hull = app.world().entity(enabled[0]);
+    assert!(hull.contains::<J3CubCollisionHull>());
+    assert_eq!(hull.get::<ChildOf>().map(ChildOf::parent), Some(root));
+    assert_eq!(hull.get::<Mass>(), Some(&Mass(0.0)));
+
+    // The hull covers both zone meshes, in the body frame.
+    let hstab_aft_end_x_m = HSTAB_X_M - 0.5 * mesh_size_m.x;
+    let engine_fwd_end_x_m = ENGINE_X_M + 0.5 * mesh_size_m.x;
+    let tolerance_m = 1.0e-4;
+    let aabb =
+        hull.get::<Collider>()
+            .expect("hull collider")
+            .aabb(RVector::ZERO, Quat::IDENTITY, 0.0);
+    assert!(
+        (aabb.min.x - hstab_aft_end_x_m).abs() < tolerance_m
+            && (aabb.max.x - engine_fwd_end_x_m).abs() < tolerance_m,
+        "hull x from {} to {}",
+        aabb.min.x,
+        aabb.max.x
+    );
+    assert_eq!(common::take_errors(), vec![]);
+}
+
+/// The collision hull and `ColliderDisabled` do not change the mass, the CG,
+/// and the inertia. The reference is the setup before the collision hull:
+/// no hull, and enabled zone colliders.
+#[test]
+fn collision_hull_keeps_the_mass_properties() {
+    let _guard = common::serial();
+    let (mut app, _, roots) = ready_aircraft(1);
+    let root = roots[0];
+    let with_hull = common::mass_properties(&app, root);
+
+    let hull = enabled_colliders(&mut app, root)[0];
+    app.world_mut().entity_mut(hull).despawn();
+    let zone_colliders: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, J3CubZoneCollider>()
+        .iter(app.world())
+        .collect();
+    for entity in zone_colliders {
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<ColliderDisabled>();
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    let before = common::mass_properties(&app, root);
+
+    let tolerance = 1.0e-6;
+    assert!(
+        (with_hull.mass_kg - before.mass_kg).abs() < tolerance,
+        "mass {} vs {}",
+        with_hull.mass_kg,
+        before.mass_kg
+    );
+    assert!(
+        with_hull.cg_body_m.abs_diff_eq(before.cg_body_m, tolerance),
+        "CG {} vs {}",
+        with_hull.cg_body_m,
+        before.cg_body_m
+    );
+    assert!(
+        with_hull
+            .inertia_kg_m2
+            .abs_diff_eq(before.inertia_kg_m2, tolerance),
+        "inertia {} vs {}",
+        with_hull.inertia_kg_m2,
+        before.inertia_kg_m2
+    );
+    assert_eq!(common::take_errors(), vec![]);
+}
+
+#[test]
+fn aircraft_share_the_collision_hull() {
+    let _guard = common::serial();
+    let (mut app, _, roots) = ready_aircraft(2);
+    let hulls: Vec<Collider> = roots
+        .iter()
+        .map(|&root| {
+            let hull = enabled_colliders(&mut app, root);
+            assert_eq!(hull.len(), 1, "one enabled collider: {hull:?}");
+            app.world()
+                .get::<Collider>(hull[0])
+                .expect("hull collider")
+                .clone()
+        })
+        .collect();
+    assert!(
+        Arc::ptr_eq(&hulls[0].shape().0, &hulls[1].shape().0),
+        "the second aircraft has a copy of the first hull"
+    );
+    assert_eq!(common::take_errors(), vec![]);
+}
+
+/// A zone collider without a mesh gives no points for the collision hull.
+#[test]
+fn collision_hull_without_zone_meshes_is_reported() {
+    let _guard = common::serial();
+    let mut app = app();
+    let root = app
+        .world_mut()
+        .spawn((J3CubAircraft, Transform::default()))
+        .id();
+    app.world_mut().spawn((
+        J3CubHullCollider,
+        Name::new("FDM_HStab"),
+        Collider::cuboid(1.0, 0.5, 0.2),
+        Transform::default(),
+        ChildOf(root),
+    ));
+    app.finish();
+    for _ in 0..5 {
+        app.update();
+    }
+    expect_one(J3CubSceneError::CollisionHullFailed { entity: root });
+    let hulls = app
+        .world_mut()
+        .query_filtered::<(), With<J3CubCollisionHull>>()
+        .iter(app.world())
+        .count();
+    assert_eq!(hulls, 0, "no collision hull");
 }
