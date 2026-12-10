@@ -31,7 +31,9 @@
 //!
 //! Press **Escape** to quit.
 
-use avian3d::prelude::{AngularVelocity, LinearVelocity, PhysicsPlugins, Rotation};
+use avian3d::prelude::{
+    AngularVelocity, Collider, LinearVelocity, PhysicsPlugins, RigidBody, Rotation,
+};
 use avian_fdm::prelude::*;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
 use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady, J3CubZoneCollider};
@@ -156,6 +158,14 @@ fn spawn_scene(mut commands: Commands) {
             fadeout_distance: 1000.0,
             ..default()
         },
+    ));
+
+    // ── Floor ─────────────────────────────────────────────────────────────────
+    // A half-space has no edge, so the aircraft cannot fly past the floor.
+    commands.spawn((
+        RigidBody::Static,
+        Collider::half_space(Vec3::Y),
+        Transform::default(),
     ));
 
     // ── Camera ────────────────────────────────────────────────────────────────
