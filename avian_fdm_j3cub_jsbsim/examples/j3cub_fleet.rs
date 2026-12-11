@@ -9,12 +9,21 @@
 //!
 //! **Run with:**
 //! ```sh
-//! cargo run --release -p avian_fdm_j3cub_jsbsim --example j3cub_fleet -- [FLEET_SIZE]
+//! cargo run --release -p avian_fdm_j3cub_jsbsim --example j3cub_fleet -- [FLEET_SIZE] [SETUP]
 //! ```
 //!
 //! The default fleet size is 300. Run it on an idle machine. The output is the
 //! load time and a table of the timers, sorted by their median, the largest
 //! first.
+//!
+//! `SETUP` selects the colliders of each aircraft:
+//! - none: the collision hull collides. The zone colliders give only the mass
+//!   (`ColliderDisabled`). This is the setup of `J3CubPlugin`.
+//! - `--zone-colliders`: the zone colliders collide, and the example despawns
+//!   the collision hull.
+//! - `--zone-hitboxes`: the collision hull collides. The zone colliders are in
+//!   a layer with no filters: they make no contact, but spatial queries find
+//!   them.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::process::ExitCode;
@@ -24,11 +33,16 @@ use avian3d::collider_tree::ColliderTreeDiagnostics;
 use avian3d::collision::CollisionDiagnostics;
 use avian3d::diagnostics::{PhysicsTotalDiagnostics, PhysicsTotalDiagnosticsPlugin};
 use avian3d::dynamics::solver::SolverDiagnostics;
-use avian3d::prelude::{LinearVelocity, Physics, PhysicsPlugins, PhysicsTime, Position};
+use avian3d::prelude::{
+    Collider, ColliderDisabled, CollisionLayers, LayerMask, LinearVelocity, Physics, PhysicsLayer,
+    PhysicsPlugins, PhysicsTime, Position,
+};
 use avian_fdm::prelude::*;
 use avian_fdm::sourced;
 use avian_fdm_j3cub_jsbsim::presets::j3cub;
-use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{J3CubPlugin, J3CubReady};
+use avian_fdm_j3cub_jsbsim::presets::j3cub_scene::{
+    J3CubCollisionHull, J3CubPlugin, J3CubReady, J3CubZoneCollider,
+};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
@@ -56,15 +70,15 @@ const AILERON_AMPLITUDE: f32 = 0.3;
 const RUDDER_AMPLITUDE: f32 = 0.3;
 
 fn main() -> ExitCode {
-    let fleet_size = match parse_fleet_size(std::env::args().skip(1)) {
-        Ok(fleet_size) => fleet_size,
+    let options = match Options::parse(std::env::args().skip(1)) {
+        Ok(options) => options,
         Err(message) => {
             eprintln!("{message}");
-            eprintln!("Usage: j3cub_fleet [FLEET_SIZE]");
+            eprintln!("Usage: j3cub_fleet [FLEET_SIZE] [--zone-colliders | --zone-hitboxes]");
             return ExitCode::FAILURE;
         }
     };
-    match run(fleet_size) {
+    match run(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("Error: {message}");
@@ -73,21 +87,95 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_fleet_size(mut args: impl Iterator<Item = String>) -> Result<usize, String> {
-    let fleet_size = match args.next() {
-        None => DEFAULT_FLEET_SIZE,
-        Some(arg) => match arg.parse::<usize>() {
-            Ok(n) if n > 0 => n,
-            _ => return Err(format!("The fleet size must be a positive integer: {arg}")),
-        },
-    };
-    match args.next() {
-        None => Ok(fleet_size),
-        Some(arg) => Err(format!("Unknown argument: {arg}")),
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Options {
+    fleet_size: usize,
+    setup: ColliderSetup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ColliderSetup {
+    Hull,
+    ZoneColliders,
+    ZoneHitboxes,
+}
+
+impl ColliderSetup {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Hull => "collision hull, disabled zone colliders",
+            Self::ZoneColliders => "enabled zone colliders, no collision hull (--zone-colliders)",
+            Self::ZoneHitboxes => {
+                "collision hull, zone colliders with no filters (--zone-hitboxes)"
+            }
+        }
     }
 }
 
-fn run(fleet_size: usize) -> Result<(), String> {
+impl Options {
+    fn parse(args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut fleet_size = None;
+        let mut setup = None;
+        for arg in args {
+            let new_setup = match arg.as_str() {
+                "--zone-colliders" => ColliderSetup::ZoneColliders,
+                "--zone-hitboxes" => ColliderSetup::ZoneHitboxes,
+                _ => match (arg.parse::<usize>(), fleet_size) {
+                    (Ok(n), None) if n > 0 => {
+                        fleet_size = Some(n);
+                        continue;
+                    }
+                    (Ok(_), None) => {
+                        return Err(format!("The fleet size must be more than 0: {arg}"));
+                    }
+                    _ => return Err(format!("Unknown argument: {arg}")),
+                },
+            };
+            if setup.replace(new_setup).is_some() {
+                return Err("Use --zone-colliders or --zone-hitboxes, not both".to_string());
+            }
+        }
+        Ok(Self {
+            fleet_size: fleet_size.unwrap_or(DEFAULT_FLEET_SIZE),
+            setup: setup.unwrap_or(ColliderSetup::Hull),
+        })
+    }
+}
+
+#[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
+enum GameLayer {
+    #[default]
+    Default,
+    ZoneHitbox,
+}
+
+/// Changes the colliders of all aircraft from the setup of `J3CubPlugin` to
+/// `setup`. The collision hull has `Mass(0.0)`, and a disabled zone collider
+/// still gives its mass. Thus, the mass properties do not change.
+fn apply_collider_setup(
+    In(setup): In<ColliderSetup>,
+    mut commands: Commands,
+    zone_colliders: Query<Entity, J3CubZoneCollider>,
+    hulls: Query<Entity, With<J3CubCollisionHull>>,
+) {
+    if setup == ColliderSetup::Hull {
+        return;
+    }
+    for entity in &zone_colliders {
+        let mut zone = commands.entity(entity);
+        zone.remove::<ColliderDisabled>();
+        if setup == ColliderSetup::ZoneHitboxes {
+            zone.insert(CollisionLayers::new(GameLayer::ZoneHitbox, LayerMask::NONE));
+        }
+    }
+    if setup == ColliderSetup::ZoneColliders {
+        for hull in &hulls {
+            commands.entity(hull).despawn();
+        }
+    }
+}
+
+fn run(Options { fleet_size, setup }: Options) -> Result<(), String> {
     let mut app = App::new();
     let timestep = Time::<Fixed>::default().timestep();
     app.add_plugins((
@@ -130,6 +218,9 @@ fn run(fleet_size: usize) -> Result<(), String> {
     }
     let load_time = load_start.elapsed();
 
+    app.world_mut()
+        .run_system_cached_with(apply_collider_setup, setup)
+        .map_err(|error| error.to_string())?;
     app.world_mut().resource_mut::<Time<Physics>>().unpause();
     for _ in 0..WARM_UP_FRAMES {
         app.update();
@@ -170,9 +261,16 @@ fn run(fleet_size: usize) -> Result<(), String> {
         .filter(|position| !position.0.is_finite())
         .count();
 
+    let mut enabled = app
+        .world_mut()
+        .query_filtered::<(), (With<Collider>, Without<ColliderDisabled>)>();
+    let enabled_colliders = enabled.iter(app.world()).count();
+
     aero_zone_counts.sort_unstable();
     let fdm_median_us = timers.median_ms(FDM_ALL) * 1000.0;
     println!("Fleet size:        {fleet_size} aircraft");
+    println!("Collider setup:    {}", setup.description());
+    println!("Enabled colliders: {enabled_colliders}");
     println!("Load time:         {:.2} s", load_time.as_secs_f64());
     println!("Measured frames:   {MEASURED_FRAMES} (after {WARM_UP_FRAMES} warm-up frames)");
     println!(
@@ -551,15 +649,38 @@ mod tests {
         assert_eq!(percentile(&[], 50.0), 0.0);
     }
 
+    fn parse(list: &[&str]) -> Result<Options, String> {
+        Options::parse(list.iter().map(|arg| arg.to_string()))
+    }
+
     #[test]
-    fn fleet_size_comes_from_the_first_argument() {
-        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    fn options_have_defaults() {
+        let defaults = Options {
+            fleet_size: DEFAULT_FLEET_SIZE,
+            setup: ColliderSetup::Hull,
+        };
+        assert_eq!(parse(&[]), Ok(defaults));
+    }
+
+    #[test]
+    fn options_read_the_fleet_size_and_the_setup() {
+        let options = |fleet_size, setup| Ok(Options { fleet_size, setup });
+        assert_eq!(parse(&["12"]), options(12, ColliderSetup::Hull));
         assert_eq!(
-            parse_fleet_size(args(&[]).into_iter()),
-            Ok(DEFAULT_FLEET_SIZE)
+            parse(&["12", "--zone-colliders"]),
+            options(12, ColliderSetup::ZoneColliders)
         );
-        assert_eq!(parse_fleet_size(args(&["12"]).into_iter()), Ok(12));
-        assert!(parse_fleet_size(args(&["0"]).into_iter()).is_err());
-        assert!(parse_fleet_size(args(&["12", "x"]).into_iter()).is_err());
+        assert_eq!(
+            parse(&["--zone-hitboxes", "12"]),
+            options(12, ColliderSetup::ZoneHitboxes)
+        );
+    }
+
+    #[test]
+    fn options_reject_bad_arguments() {
+        assert!(parse(&["0"]).is_err());
+        assert!(parse(&["12", "13"]).is_err());
+        assert!(parse(&["x"]).is_err());
+        assert!(parse(&["--zone-colliders", "--zone-hitboxes"]).is_err());
     }
 }
