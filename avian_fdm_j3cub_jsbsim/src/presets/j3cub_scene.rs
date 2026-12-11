@@ -20,6 +20,12 @@
 //! The Blender objects carry no mass. [`J3CubPlugin`] finds the mass of each
 //! zone by its name in [`j3cub::ZONE_MASSES`].
 //!
+//! The zone colliders give only the mass, the CG, and the inertia. They have
+//! `ColliderDisabled`, so they do not collide. The collision shape of the
+//! aircraft is one convex hull of all zone meshes ([`J3CubCollisionHull`]).
+//! Thus, the broad phase has one collider for each aircraft, not one for each
+//! zone.
+//!
 //! The origin of each zone object is the point where its force acts (for a
 //! wing section, the quarter-chord point).
 
@@ -27,11 +33,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use avian3d::math::ToRealPrecision;
-use avian3d::prelude::{CenterOfMass, Collider, Mass};
+use avian3d::prelude::{CenterOfMass, Collider, ColliderDisabled, Mass};
 use bevy_app::prelude::*;
 use bevy_asset::io::embedded::EmbeddedAssetRegistry;
 use bevy_asset::{AssetPlugin, Assets};
 use bevy_ecs::prelude::*;
+use bevy_ecs::system::SystemParam;
 use bevy_gltf::GltfPlugin;
 use bevy_image::ImagePlugin;
 use bevy_math::Vec3;
@@ -54,7 +61,8 @@ pub const SCENE_PATH: &str = "embedded://avian_fdm_j3cub_jsbsim/j3cub_fdm.glb";
 const EMBEDDED_PATH: &str = "avian_fdm_j3cub_jsbsim/j3cub_fdm.glb";
 
 /// Triggered on a J3Cub aircraft when all its zones are ready: each zone hull
-/// has its collider, and each wing zone has its airfoil tables.
+/// has its collider, and each wing zone has its airfoil tables. At this time,
+/// the aircraft also has its [`J3CubCollisionHull`].
 ///
 /// At this time, the aircraft entity is a top-level entity, and its
 /// `Transform` is its world transform. Set the start velocity and the controls
@@ -131,6 +139,15 @@ pub enum J3CubSceneError {
         /// The collider entity.
         entity: Entity,
     },
+    /// The convex hull of all zone meshes of an aircraft failed.
+    #[error(
+        "The collision hull of J3CubAircraft {entity} failed (no zone mesh with positions, or \
+         all points in one plane). Give the zone meshes volume in Blender."
+    )]
+    CollisionHullFailed {
+        /// The aircraft entity.
+        entity: Entity,
+    },
     /// A [`J3CubZone`] that is not an engine has no area.
     #[error(
         "J3CubZone {entity} ({kind:?}) has no area, so it makes no aerodynamic force. Set \
@@ -158,6 +175,7 @@ impl J3CubSceneError {
             | Self::MeshWithoutPositions { entity }
             | Self::HullFailed { entity }
             | Self::CapsuleNotCentred { entity }
+            | Self::CollisionHullFailed { entity }
             | Self::ZoneWithoutArea { entity, .. } => *entity,
         }
     }
@@ -208,8 +226,24 @@ pub struct J3CubHullCollider;
 pub struct J3CubCapsuleCollider;
 
 /// Query filter for the zone colliders of a J3Cub: the mesh entities with
-/// [`J3CubHullCollider`] or [`J3CubCapsuleCollider`].
+/// [`J3CubHullCollider`] or [`J3CubCapsuleCollider`]. Their colliders have
+/// `ColliderDisabled`.
 pub type J3CubZoneCollider = Or<(With<J3CubHullCollider>, With<J3CubCapsuleCollider>)>;
+
+/// Marks the collision shape of a J3Cub: a child entity of the
+/// [`J3CubAircraft`] root with the convex hull of all zone meshes, in the body
+/// frame.
+///
+/// [`J3CubPlugin`] spawns it before [`J3CubReady`]. It has `Mass(0.0)`, so the
+/// zone colliders alone give the mass properties. The hull also fills the
+/// space below the wing and between the wing and the tail.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct J3CubCollisionHull;
+
+/// The collision hull of the first J3Cub. All J3Cubs have the same zone set,
+/// so the other aircraft get a copy. A copy of a `Collider` shares its shape.
+#[derive(Resource, Default)]
+struct SharedCollisionHull(Option<Collider>);
 
 /// Marks the root of a J3Cub. [`J3CubPlugin`] adds the root components
 /// (rigid body, reference geometry, induced drag, and the FDM state).
@@ -325,6 +359,7 @@ impl Plugin for J3CubPlugin {
             .register_type::<J3CubCapsuleCollider>()
             .register_type::<J3CubMassLayout>()
             .init_resource::<J3CubMassLayout>()
+            .init_resource::<SharedCollisionHull>()
             .init_resource::<AirfoilLibrary>()
             .register_airfoil(USA35B_WING_NAME, usa35b_wing())
             .add_systems(
@@ -348,8 +383,8 @@ impl Plugin for J3CubPlugin {
 /// entity has the name of its node).
 ///
 /// A zone that carries a JSBSim pointmass (pilot, fuel, or wheel) also gets a
-/// `CenterOfMass` at the JSBSim location. Then the shape of the zone is only
-/// the collision shape, and the mass model is the JSBSim mass model.
+/// `CenterOfMass` at the JSBSim location. Then the shape of the zone does not
+/// set its centre of mass, and the mass model is the JSBSim mass model.
 #[allow(clippy::type_complexity)]
 fn apply_mass_layout(
     mut commands: Commands,
@@ -426,7 +461,8 @@ fn zone_mesh_positions(mesh: &Mesh, entity: Entity) -> Result<&[[f32; 3]], J3Cub
     }
 }
 
-/// Inserts the hull collider when the mesh asset is loaded. Apps without
+/// Inserts the hull collider, with `ColliderDisabled`, when the mesh asset is
+/// loaded. Apps without
 /// meshes (for example headless tests) have no `Assets<Mesh>`. Then the
 /// system does nothing.
 ///
@@ -461,7 +497,7 @@ fn insert_hull_colliders(
             .collect();
         match Collider::convex_hull(&points) {
             Some(collider) => {
-                commands.entity(entity).insert(collider);
+                commands.entity(entity).insert((collider, ColliderDisabled));
             }
             None => {
                 if reported.insert(entity) {
@@ -474,8 +510,9 @@ fn insert_hull_colliders(
     }
 }
 
-/// Inserts the capsule collider when the mesh asset is loaded. Apps without
-/// meshes have no `Assets<Mesh>`. Then the system does nothing.
+/// Inserts the capsule collider, with `ColliderDisabled`, when the mesh asset
+/// is loaded. Apps without meshes have no `Assets<Mesh>`. Then the system does
+/// nothing.
 ///
 /// A mesh without positions leaves the entity without a `Collider`. The system
 /// reports each entity once, not in each frame.
@@ -522,7 +559,7 @@ fn insert_capsule_colliders(
         let length = (2.0 * (half_extents.y - radius)).max(0.0);
         commands
             .entity(entity)
-            .insert(Collider::capsule(radius, length));
+            .insert((Collider::capsule(radius, length), ColliderDisabled));
     }
 }
 
@@ -540,13 +577,17 @@ fn insert_aircraft_components(
     }
 }
 
-/// When all zones of a loading aircraft are ready, moves the aircraft to the
-/// top level with its world transform, despawns the empty scene root, and
-/// triggers [`J3CubReady`].
+/// When all zones of a loading aircraft are ready, spawns its
+/// [`J3CubCollisionHull`], moves the aircraft to the top level with its world
+/// transform, despawns the empty scene root, and triggers [`J3CubReady`].
 ///
 /// An Avian rigid body must not move with a parent entity. After this system,
 /// the aircraft `Transform` is its world transform, as for a hand-built root.
-#[allow(clippy::type_complexity)]
+///
+/// If the collision hull fails, the system reports
+/// [`J3CubSceneError::CollisionHullFailed`], and the aircraft has no collision
+/// shape.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn finish_loading(
     mut commands: Commands,
     roots: Query<(Entity, &GlobalTransform, Ref<J3CubLoading>)>,
@@ -555,6 +596,7 @@ fn finish_loading(
     scene_roots: Query<(), With<WorldAssetRoot>>,
     colliders: Query<Has<Collider>, J3CubZoneCollider>,
     zones: Query<(Option<&AeroZone>, Has<EngineZone>), With<J3CubZone>>,
+    mut hulls: CollisionHulls,
 ) {
     for (root, global, loading) in &roots {
         // `j3cub_core_bundle` resets the GlobalTransform. Wait one frame for
@@ -580,6 +622,21 @@ fn finish_loading(
         if !ready || collider_count == 0 {
             continue;
         }
+        match hulls.hull(root, &children, &parents) {
+            Some(hull) => {
+                commands.spawn((
+                    J3CubCollisionHull,
+                    Name::new("J3CubCollisionHull"),
+                    hull,
+                    Mass(0.0),
+                    Transform::default(),
+                    ChildOf(root),
+                ));
+            }
+            None => commands.queue(ReportJ3CubSceneError(
+                J3CubSceneError::CollisionHullFailed { entity: root },
+            )),
+        }
         let scene_root = parents
             .iter_ancestors(root)
             .find(|&entity| scene_roots.contains(entity));
@@ -591,6 +648,57 @@ fn finish_loading(
             commands.entity(scene_root).despawn();
         }
         commands.trigger(J3CubReady { entity: root });
+    }
+}
+
+/// The sources of the collision hull of an aircraft.
+#[derive(SystemParam)]
+struct CollisionHulls<'w, 's> {
+    shared: ResMut<'w, SharedCollisionHull>,
+    meshes: Option<Res<'w, Assets<Mesh>>>,
+    zone_meshes: Query<'w, 's, &'static Mesh3d, J3CubZoneCollider>,
+    transforms: Query<'w, 's, &'static Transform>,
+    aircraft: Query<'w, 's, (), With<J3CubAircraft>>,
+}
+
+impl CollisionHulls<'_, '_> {
+    /// The collision hull of `root`: the shared hull, or else the convex hull
+    /// of the vertices of all its zone meshes, in the body frame. `None` if
+    /// the hull fails.
+    fn hull(
+        &mut self,
+        root: Entity,
+        children: &Query<&Children>,
+        parents: &Query<&ChildOf>,
+    ) -> Option<Collider> {
+        if let Some(hull) = &self.shared.0 {
+            return Some(hull.clone());
+        }
+        let meshes = self.meshes.as_deref()?;
+        let mut points = Vec::new();
+        for entity in children.iter_descendants(root) {
+            let Ok(mesh3d) = self.zone_meshes.get(entity) else {
+                continue;
+            };
+            let Some(positions) = meshes
+                .get(&mesh3d.0)
+                .and_then(|mesh| zone_mesh_positions(mesh, entity).ok())
+            else {
+                continue;
+            };
+            let Some(pose) = pose_in_aircraft(entity, &self.transforms, parents, &self.aircraft)
+            else {
+                continue;
+            };
+            points.extend(
+                positions
+                    .iter()
+                    .map(|p| pose.transform_point(Vec3::from_array(*p)).real()),
+            );
+        }
+        let hull = Collider::convex_hull(&points)?;
+        self.shared.0 = Some(hull.clone());
+        Some(hull)
     }
 }
 

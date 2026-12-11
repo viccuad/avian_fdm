@@ -138,13 +138,17 @@ velocity in an observer of `J3CubReady`.
   only.
 - A rigid body below a scene entity follows the scene transform. Thus, the plugin moves the
   aircraft to the top level before `J3CubReady`.
+- The zone colliders give only the mass, the CG, and the inertia. They have `ColliderDisabled`.
+  Before `J3CubReady`, the plugin adds one collision shape for the aircraft: a child entity with
+  `J3CubCollisionHull`, the convex hull of all zone meshes, and `Mass(0.0)`. The zone meshes in
+  Blender thus also set the collision shape.
 
 ## Phase 5: Calibrate the masses
 
 1. Give each component group a typical mass in `j3cub_source::mass_budget`, in lb.
 2. Split the groups over the zones in `mass_budget::ZONES`. Add the JSBSim pointmasses (pilot,
    fuel, wheels) to their zones. `J3CubPlugin` puts the centre of mass of these zones on the JSBSim
-   location, so their shape is only a collision shape.
+   location, so their shape does not set the centre of mass.
 3. Run the calibration:
 
    ```sh
