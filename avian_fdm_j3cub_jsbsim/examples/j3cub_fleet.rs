@@ -1,6 +1,6 @@
 //! J-3 Cub fleet: headless performance baseline.
 //!
-//! Spawns a fleet of glTF J3Cubs, flies them for 10 s of physics time, and
+//! Spawns a fleet of glTF J3Cubs, measures 10 s of physics time, and
 //! prints the time of each FDM system and each Avian stage. Each frame has
 //! exactly one physics step at the default `Time<Fixed>` tick (64 Hz). Each
 //! aircraft gets its own altitude, airspeed, attitude, throttle, and control
@@ -25,6 +25,7 @@
 //!   a layer with no filters: they make no contact, but spatial queries find
 //!   them.
 
+use std::collections::BTreeSet;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -187,7 +188,7 @@ fn run(Options { fleet_size, setup }: Options) -> Result<(), String> {
         J3CubPlugin,
     ))
     .insert_resource(TimeUpdateStrategy::ManualDuration(timestep))
-    .insert_resource(ReadyCount(0))
+    .insert_resource(ReadyAircraft::new(fleet_size))
     .add_observer(start_flight)
     .add_systems(FixedUpdate, move_controls);
     app.finish();
@@ -207,11 +208,21 @@ fn run(Options { fleet_size, setup }: Options) -> Result<(), String> {
     app.world_mut().flush();
 
     let load_start = Instant::now();
-    while app.world().resource::<ReadyCount>().0 < fleet_size {
+    loop {
+        let ready = app.world().resource::<ReadyAircraft>();
+        if !ready.invalid.is_empty() {
+            return Err(format!(
+                "Aircraft with a duplicate grid index or an index outside the fleet: {:?}",
+                ready.invalid
+            ));
+        }
+        if ready.indices.len() == fleet_size {
+            break;
+        }
         if load_start.elapsed() > LOAD_TIMEOUT {
             return Err(format!(
                 "{} of {fleet_size} aircraft were ready after {LOAD_TIMEOUT:?}",
-                app.world().resource::<ReadyCount>().0
+                ready.indices.len()
             ));
         }
         app.update();
@@ -416,27 +427,57 @@ fn grid_index(translation: Vec3) -> usize {
     row * GRID_COLUMNS + column
 }
 
+/// The grid indices of the aircraft that are ready. `invalid` has each index
+/// that is a duplicate or that is not below `fleet_size`.
 #[derive(Resource)]
-struct ReadyCount(usize);
+struct ReadyAircraft {
+    fleet_size: usize,
+    indices: BTreeSet<usize>,
+    invalid: Vec<usize>,
+}
+
+impl ReadyAircraft {
+    fn new(fleet_size: usize) -> Self {
+        Self {
+            fleet_size,
+            indices: BTreeSet::new(),
+            invalid: Vec::new(),
+        }
+    }
+
+    /// Records `index`. Returns `false` if the index is invalid.
+    fn add(&mut self, index: usize) -> bool {
+        let valid = index < self.fleet_size && self.indices.insert(index);
+        if !valid {
+            self.invalid.push(index);
+        }
+        valid
+    }
+}
 
 fn start_flight(
     ready: On<J3CubReady>,
     mut commands: Commands,
     transforms: Query<&Transform>,
-    mut count: ResMut<ReadyCount>,
+    mut aircraft: ResMut<ReadyAircraft>,
 ) {
     let Ok(transform) = transforms.get(ready.entity) else {
         return;
     };
-    let variation = variation(grid_index(transform.translation));
+    let index = grid_index(transform.translation);
+    if !aircraft.add(index) {
+        return;
+    }
+    let variation = variation(index);
     let velocity = transform.rotation * Vec3::X * variation.airspeed_ms;
     commands
         .entity(ready.entity)
         .insert((variation, LinearVelocity(velocity)));
-    count.0 += 1;
 }
 
-fn move_controls(mut aircraft: Query<(&Variation, &mut ControlInputs)>, time: Res<Time>) {
+/// `Time<Physics>` does not run while the aircraft load, so t = 0 is the first
+/// physics step in each run.
+fn move_controls(mut aircraft: Query<(&Variation, &mut ControlInputs)>, time: Res<Time<Physics>>) {
     let t_s = time.elapsed_secs();
     for (variation, mut controls) in &mut aircraft {
         controls.throttle = variation.throttle;
@@ -647,6 +688,17 @@ mod tests {
         assert_eq!(percentile(&values, 95.0), 19.0);
         assert_eq!(percentile(&values, 100.0), 20.0);
         assert_eq!(percentile(&[], 50.0), 0.0);
+    }
+
+    #[test]
+    fn ready_aircraft_rejects_duplicate_and_outside_indices() {
+        let mut ready = ReadyAircraft::new(3);
+        assert!(ready.add(0));
+        assert!(ready.add(2));
+        assert!(!ready.add(0));
+        assert!(!ready.add(3));
+        assert_eq!(ready.indices, BTreeSet::from([0, 2]));
+        assert_eq!(ready.invalid, [0, 3]);
     }
 
     fn parse(list: &[&str]) -> Result<Options, String> {
