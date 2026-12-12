@@ -42,6 +42,8 @@ thiserror = "2"
 uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
 
 [dev-dependencies]
+# The j3cub_fleet example reads PhysicsTotalDiagnostics. The feature adds no crate.
+avian3d = { version = "0.8", default-features = false, features = ["3d", "bevy_diagnostic"] }
 # The skein_registry example serves the type registry to the Blender add-on
 # through the Bevy Remote Protocol (default features: brp, presets).
 bevy_skein = "0.7"
@@ -52,6 +54,11 @@ bevy = { version = "0.20", features = [
     "bevy_dev_tools",
     "render_dev_tools",
 ] }
+
+[[example]]
+name = "j3cub_fleet"
+# `cargo test` runs the unit tests of the example (the variation of each aircraft).
+test = true
 
 [[example]]
 name = "j3cub_minimal"

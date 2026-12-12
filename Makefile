@@ -46,6 +46,11 @@ jsbsim:
 j3cub-jsbsim:
 	cargo run $(CARGO_FLAGS) -p avian_fdm_j3cub_jsbsim --example j3cub_visual --release
 
+# Performance baseline: 300 J3Cubs, headless. For example: make j3cub-fleet ARGS="300 --zone-colliders"
+.PHONY: j3cub-fleet
+j3cub-fleet:
+	cargo run $(CARGO_FLAGS) -p avian_fdm_j3cub_jsbsim --example j3cub_fleet --release -- $(ARGS)
+
 .PHONY: bench
 bench:
 	cargo test $(CARGO_FLAGS) -p avian_fdm --test perf_limits -- --nocapture
